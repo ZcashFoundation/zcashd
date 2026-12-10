@@ -4,13 +4,18 @@ release-notes at release time)
 Notable changes
 ===============
 
+The sections below that are new since zebra-compat-v1.3.0 come from the
+upstream valargroup releases v1.3.1 to v1.3.6. Where they name a version from
+v1.3.1 to v1.3.6, they mean one of those upstream releases, none of which was
+published as a zebra-compat release.
+
 Linux binary platform requirements
 ----------------------------------
 
 The Linux x86_64 binaries need glibc 2.35 or newer, so they run on Ubuntu 22.04
-and later and Debian 12 and later. The v1.3.3 binaries needed glibc 2.42 and did
-not start on Ubuntu 24.04, Debian 12 or Debian 13 (``version `GLIBC_2.42' not
-found``); v1.3.3 is withdrawn, so use this release instead.
+and later and Debian 12 and later. The upstream v1.3.3 binaries needed glibc 2.42
+and did not start on Ubuntu 24.04, Debian 12 or Debian 13 (``version
+`GLIBC_2.42' not found``); v1.3.3 was withdrawn.
 
 Release archive includes zcashd-wallet-tool
 -------------------------------------------
@@ -19,7 +24,7 @@ The Linux release archive now contains `bin/zcashd-wallet-tool` beside
 `bin/zcashd` and `bin/zcash-cli`. A new wallet refuses to create accounts until
 its recovery phrase backup is confirmed, so `z_getnewaccount` fails with error
 -18 ("Please acknowledge that you have backed up the wallet's emergency
-recovery phrase by using zcashd-wallet-tool first."). The v1.3.5 archive did
+recovery phrase by using zcashd-wallet-tool first."). Earlier archives did
 not ship the tool, so the only way past this was starting zcashd with
 `-walletrequirebackup=false`.
 
@@ -243,19 +248,19 @@ The stock fee covers zcashd's default policy for a refill of up to nine notes
 (10 logical actions). For a refill spending 24 Ironwood notes to one standard
 P2PKH output, the transaction has 25 logical actions. zcashd's default policy
 requires 25,000 zatoshis. To accept the stock fee locally, set
-`-txunpaidactionlimit` to at least 15 for this refill (the default is zero). The Zakura v1.9.0-rc2 peer requires 400 zatoshis per
+`-txunpaidactionlimit` to at least 15 for this refill (the default is zero). A Zebra 7.2.0 or later peer requires 400 zatoshis per
 action, so the stock fee covers exactly 25 actions. At **25 notes**, the same
 refill needs **10,400 zatoshis** at the peer. Increasing zcashd's local limit
 cannot make the peer relay it. Keep stock refills within 24 notes, or adapt the
 pool software to split larger refills or reserve a fee that covers them.
-A successful wallet operation reports local submission. Use the Zakura peer's
+A successful wallet operation reports local submission. Use the Zebra peer's
 mempool to check relay and a mined block to confirm payment.
 
 Stock Miningcore requests eight confirmations, sets a fixed fee of 10,000
 zatoshis and batches up to 50 workers. Under zcashd's default relay policy
 that fee covers up to eight standard P2PKH workers and two padded Ironwood
 actions. With 50 such outputs and two Ironwood actions, the minimums are
-52,000 zatoshis at default zcashd and 20,800 at the Zakura v1.9.0-rc2 peer.
+52,000 zatoshis at default zcashd and 20,800 at a Zebra 7.2.0 or later peer.
 Adapt Miningcore's fee calculation to the batch it submits. For example, 80
 standard outputs and two Ironwood actions need 82,000 zatoshis at default
 zcashd. The shielding source can be `"*"`. [Stock Miningcore payout handler](https://github.com/oliverw/miningcore/blob/a553f62301f44c6df80891e408b6526d1dd98692/src/Miningcore/Blockchain/Equihash/EquihashPayoutHandler.cs#L41-L123)
@@ -315,9 +320,10 @@ The wallet now charges 1,000 zatoshis per logical action instead of ZIP 317's
 zatoshis instead of 10,000. The same rate sets the default fee of `z_sendmany`,
 `z_shieldcoinbase`, `z_mergetoaddress` and the legacy sending RPCs, and the
 count of unpaid actions that this node's mempool checks against
-`-txunpaidactionlimit`. Zakura accepts 400 zatoshis per action, so the wallet's
-transactions still reach its mempool. Transactions paying between 400 and 1,000
-zatoshis per action are accepted by Zakura but not by this node's mempool.
+`-txunpaidactionlimit`. Zebra 7.2.0 and later accept 400 zatoshis per action, so
+the wallet's transactions still reach Zebra's mempool. Transactions paying
+between 400 and 1,000 zatoshis per action are accepted by Zebra but not by this
+node's mempool.
 
 An explicit fee is refused as a likely mistake only above the limit stock
 zcashd applies: 4 times its 5,000 zatoshis per logical action, which is 20,000
