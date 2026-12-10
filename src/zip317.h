@@ -13,7 +13,9 @@
 #include <vector>
 
 // Constants for fee calculation.
-static const CAmount MARGINAL_FEE = 5000;
+// ZIP 317 specifies 5000 zatoshis per logical action. This wallet charges 1000, which still
+// covers the 400 that Zakura, the node it runs behind, requires for mempool acceptance.
+static const CAmount MARGINAL_FEE = 1000;
 static const size_t GRACE_ACTIONS = 2;
 static const size_t P2PKH_STANDARD_INPUT_SIZE = 150;
 static const size_t P2PKH_STANDARD_OUTPUT_SIZE = 34;
@@ -25,6 +27,15 @@ static const size_t DEFAULT_BLOCK_UNPAID_ACTION_LIMIT = 0;
 
 /// Limit on the number of unpaid actions a transaction can have to be accepted to the mempool.
 static const size_t DEFAULT_TX_UNPAID_ACTION_LIMIT = DEFAULT_BLOCK_UNPAID_ACTION_LIMIT;
+
+// ZIP 317's own fee per logical action, which stock zcashd charges.
+static const CAmount ZIP317_MARGINAL_FEE = 5000;
+
+// The wallet refuses an explicit fee above this multiple of its conventional fee, as a likely
+// mistake. It is the limit stock zcashd applies, `WEIGHT_RATIO_CAP` times its 5000 zatoshis per
+// logical action, so every explicit fee that stock zcashd accepted is still accepted here.
+// `-maxtxfee` still bounds the total fee of a transaction.
+static const int64_t EXPLICIT_FEE_RATIO_CAP = WEIGHT_RATIO_CAP * ZIP317_MARGINAL_FEE / MARGINAL_FEE;
 
 /// This is the lowest the conventional fee can be in ZIP 317.
 static const CAmount MINIMUM_FEE = MARGINAL_FEE * GRACE_ACTIONS;
