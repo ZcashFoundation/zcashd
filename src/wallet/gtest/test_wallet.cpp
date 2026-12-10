@@ -173,6 +173,33 @@ TEST(WalletTests, WalletNetworkSerialization) {
     EXPECT_EQ(restored.LoadWallet(fFirstRunRet), DB_WRONG_NETWORK);
 }
 
+TEST(WalletTests, OlderWalletCanRewriteAnIronwoodRecordWithoutItsTrailingHints) {
+    CMutableTransaction tx;
+    tx.fOverwintered = true;
+    tx.nVersionGroupId = ZIP248_VERSION_GROUP_ID;
+    tx.nVersion = ZIP248_TX_VERSION;
+    tx.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU6_3].nBranchId;
+    CWalletTx original(nullptr, CTransaction(tx));
+    original.mapValue["ironwoodmeta"] = "1";
+
+    CDataStream record(SER_DISK, CLIENT_VERSION);
+    record << original;
+    // Old writers preserved unrecognized map keys and ended immediately after Orchard.
+    CDataStream suffix(SER_DISK, CLIENT_VERSION);
+    suffix << original.ironwoodTxMeta;
+    record.resize(record.size() - suffix.size());
+
+    CWalletTx restored;
+    record >> restored;
+    EXPECT_EQ(restored.GetHash(), original.GetHash());
+    EXPECT_TRUE(restored.missingIronwoodTxMeta);
+    CDataStream rewritten(SER_DISK, CLIENT_VERSION);
+    rewritten << restored;
+    CWalletTx beforeRescan;
+    rewritten >> beforeRescan;
+    EXPECT_TRUE(beforeRescan.missingIronwoodTxMeta);
+}
+
 TEST(WalletTests, SproutNoteDataSerialisation) {
     auto sk = libzcash::SproutSpendingKey::random();
     auto wtx = GetValidSproutReceive(sk, 10, true);
@@ -956,6 +983,27 @@ protected:
     MockUIInterface mock_;
 };
 
+TEST_F(OrchardDivergenceTest, StaleIronwoodCheckpointRequestsCleanShutdown) {
+    auto consensus = RegtestActivateNU5();
+    consensus.vUpgrades[Consensus::UPGRADE_NU6_3].nActivationHeight = 0;
+    TestWallet wallet(Params());
+    MerkleFrontiers frontiers;
+    CBlock block;
+    CBlockIndex index(block);
+    LOCK2(cs_main, wallet.cs_wallet);
+    index.nHeight = 1;
+    wallet.IncrementNoteWitnesses(consensus, &index, &block, frontiers, true, false);
+    EXPECT_FALSE(ShutdownRequested());
+
+    // Skip a height so the next checkpoint cannot extend the Ironwood tree.
+    index.nHeight = 3;
+    EXPECT_CALL(mock_, ThreadSafeMessageBox(
+        ::testing::_, ::testing::_, CClientUIInterface::MSG_ERROR)).WillOnce(::testing::Return(false));
+    wallet.IncrementNoteWitnesses(consensus, &index, &block, frontiers, true, false);
+    EXPECT_TRUE(ShutdownRequested());
+    RegtestDeactivateNU5();
+}
+
 // Regression test for #5960. When the re-enabled forward consistency check connects a
 // block near the tip and finds the wallet's Orchard note commitment tree root
 // inconsistent with the block's consensus root, it must request a clean shutdown (so
@@ -1214,6 +1262,7 @@ TEST(WalletTests, NavigateFromSaplingNullifierToNote) {
         .sprout = sproutFrontier,
         .sapling = testNote.tree,
         .orchard = orchardFrontier,
+        .ironwood = {},
     };
 
     // Verify dummy note is unspent
@@ -1605,6 +1654,7 @@ TEST(WalletTests, CachedWitnessesChainTip) {
             .sprout = frontiers.sprout,
             .sapling = frontiers.sapling,
             .orchard = frontiers.orchard,
+            .ironwood = frontiers.ironwood,
         };
         wallet.IncrementNoteWitnesses(Params().GetConsensus(), &index2, &block2, frontiers2, true, false);
 
@@ -1749,6 +1799,7 @@ TEST(WalletTests, CachedWitnessesCleanIndex) {
         .sprout = frontiers.sprout,
         .sapling = frontiers.sapling,
         .orchard = frontiers.orchard,
+        .ironwood = frontiers.ironwood,
     };
     std::vector<std::optional<SproutWitness>> sproutWitnesses;
     std::vector<std::optional<SaplingWitness>> saplingWitnesses;
@@ -2072,7 +2123,7 @@ TEST(WalletTests, SetBestChainIgnoresTxsWithoutShieldedData) {
     EXPECT_CALL(walletdb, WriteTx(wtxSaplingTransparent))
         .Times(0);
     EXPECT_CALL(walletdb, WriteOrchardWitnesses)
-        .WillOnce(Return(true));
+        .Times(2).WillRepeatedly(Return(true));
     EXPECT_CALL(walletdb, WriteWitnessCacheSize(0))
         .WillOnce(Return(true));
     EXPECT_CALL(walletdb, WriteBestBlock(loc))
@@ -2204,6 +2255,7 @@ TEST(WalletTests, UpdatedSaplingNoteData) {
         .sprout = sproutFrontier,
         .sapling = testNote.tree,
         .orchard = orchardFrontier,
+        .ironwood = {},
     };
 
     // Wallet contains extfvk1 but not extfvk2
