@@ -103,6 +103,10 @@ class Pair:
 
     def start(self, miner):
         """Starts zakurad, which pays its coinbase to `miner`, and the wallet at NU8 rules."""
+        self.start_zakura(miner)
+        self.follow(self.stack)
+
+    def start_zakura(self, miner):
         config = self.root / "zakurad.toml"
         heights = "\n".join(f'"{name}" = {height}' for name, height in self.activation.items())
         config.write_text(f'''[network]
@@ -130,11 +134,14 @@ debug_enable_at_height = 0
         zlog = self.root / "zakura.log"
         ready(self.stack.enter_context(node_process([str(self.args.zakurad), "-c", str(config), "start"], zlog)),
               self.zakura, zlog)
+
+    def follow(self, stack, extra=()):
         branches = dict(UPGRADES)
         flags = [f"-nuparams={branches[name]}:{height}" for name, height in self.activation.items()]
         flags += [f"-onetimelockboxdisbursement=0:4dec4df0:0:{LOCKBOX}",
                   "-regtestnsminitialbalance=1000000000"]
-        self.start_wallet(self.stack, flags)
+        self.start_wallet(stack, [*flags, *extra])
+        wait_for(self.synced, "the wallet to follow zakurad")
 
     def synced(self):
         return (self.wallet("getbestblockhash") == self.zakura("getbestblockhash")

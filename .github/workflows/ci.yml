@@ -402,6 +402,11 @@ jobs:
           python3 qa/rpc-tests/wallet_pq_spend.py \
             --zcashd ./src/zcashd --zakurad "$RUNNER_TEMP/zakura-nu8/bin/zakurad" \
             --workdir "$RUNNER_TEMP/pq-spend"
+      - name: Recover and spend regular and high-volume PQ payouts
+        timeout-minutes: 20
+        run: |
+          python3 qa/rpc-tests/wallet_pq_recovery.py \
+            --zcashd ./src/zcashd --zakurad "$RUNNER_TEMP/zakura-nu8/bin/zakurad"
       - name: Check PQ send fees and chained spends in zakurad (case-195, case-196)
         timeout-minutes: 20
         run: |

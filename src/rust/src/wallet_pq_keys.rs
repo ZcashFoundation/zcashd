@@ -229,6 +229,45 @@ mod tests {
         (0..32).collect()
     }
 
+    // Pin the final receiver as well as the ZIP 333 material. A change to Bonsai
+    // key generation can change the receiver while preserving the material.
+    #[test]
+    fn regtest_receiver_commitments() {
+        let seed: Vec<u8> = (0..64).collect();
+        // Bonsai 0.4.0-rc.2, external index zero. The reference calculation
+        // hashes the public key push and OP_CHECKPQSIG with ZcashIP273Script.
+        for (account, mode, expected) in [
+            (
+                0,
+                MODE_REGULAR,
+                "e6ed87317402c185b53480d7c8733b0b2afc658132067ec37f52f271a2fcdd7a",
+            ),
+            (
+                0,
+                MODE_HIGH_VOLUME,
+                "e513163c38d9e606a3b04249b8245e8234b2e45cb3f1d3b4790f1d67a3ccb534",
+            ),
+            (
+                1,
+                MODE_REGULAR,
+                "f3baf03c1236f253a94e240a93b36c5c28f4c299e0831b5d151864084ef89990",
+            ),
+            (
+                1,
+                MODE_HIGH_VOLUME,
+                "a8401a73319a82bb3f92340fbcca98fe1b943811f6882d9f1489e51aa98e1197",
+            ),
+        ] {
+            let key = derive_pq_key("regtest", &seed, account, 0, 0, mode).unwrap();
+            let commitment = pq_single_key_commitment(&key.public_key, &key.body).unwrap();
+            assert_eq!(
+                hex::encode(commitment),
+                expected,
+                "account {account}, mode {mode}"
+            );
+        }
+    }
+
     /// Zakura's ecosystem wallet pins this vector at `zakura/pq-keys/src/derivation.rs:225`
     /// (wallet-libraries `38955207`): seed bytes 0 to 31, path 333' / 1' / 3' / 0' / 9',
     /// tag [1, 0]. The BLAKE2b-256 hash covers the 60 Bonsai key-generation bytes. Testnet
