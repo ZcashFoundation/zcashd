@@ -6,6 +6,7 @@
 
 #include "chainparams.h"
 #include "consensus/merkle.h"
+#include "consensus/upgrades.h"
 #include "key_io.h"
 #include "main.h"
 #include "crypto/equihash.h"
@@ -15,9 +16,11 @@
 #include "util/strencodings.h"
 
 #include <assert.h>
+#include <map>
 #include <optional>
 #include <variant>
 
+#include <boost/algorithm/string.hpp>
 #include <boost/assign/list_of.hpp>
 
 #include "chainparamsseeds.h"
@@ -182,6 +185,12 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nProtocolVersion = 170190;
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight =
             nu7ActivationHeight.value_or(3543405);
+        // ZIP 280 assigns NU8 protocol version 170210 on Mainnet. Mainnet has no NU8
+        // height, so the version is inert. Zakura advertises 170200 until Mainnet gets a
+        // height (crates/zakura-network/src/constants.rs:449-464).
+        consensus.vUpgrades[Consensus::UPGRADE_NU8].nProtocolVersion = 170210;
+        consensus.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight =
+            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nProtocolVersion = 0x7FFFFFFF;
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -331,9 +340,10 @@ public:
                     fpf_addresses_h3[i] = "t1MkHnkxVjNpNbCrSs3AJ8J7ZSp6NTYiUcG";
                 }
             }
-            consensus.AddZIP207FundingStream(
+            // ZIP 1018 moves the grants share to the FDLDF lockbox from NU8. Mainnet has no
+            // NU8 height, so this adds FS_FPF_ZCG_H3 unchanged.
+            consensus.AddZIP1018GrantsStreams(
                 keyConstants,
-                Consensus::FS_FPF_ZCG_H3,
                 nu6_1Activation,
                 rev2EndHeight,
                 fpf_addresses_h3);
@@ -529,8 +539,20 @@ static CMainParams mainParams;
  */
 class CTestNetParams : public CChainParams {
 public:
-    /** nu7ActivationHeight overrides the NU7 activation height (for tests). */
-    explicit CTestNetParams(std::optional<int> nu7ActivationHeight = std::nullopt) {
+    /**
+     * nu7ActivationHeight and nu8ActivationHeight override the NU7 and NU8 activation
+     * heights (for tests). An NU8 override of NO_ACTIVATION_HEIGHT leaves NU8 unscheduled.
+     * upgradeOverrides sets the activation heights of a configured Testnet
+     * (-testnetmagic with -nuparams). The values below that derive from activation
+     * heights, such as the NU7 funding stream ends and the ZIP 1018 FDLDF split, use the
+     * overridden heights, as in Zakura's configured Testnet. Fixed values stay fixed: the
+     * funding stream heights and address counts before NU7, the NSM initial balance and
+     * the chain supply checkpoint.
+     */
+    explicit CTestNetParams(
+        std::optional<int> nu7ActivationHeight = std::nullopt,
+        std::optional<int> nu8ActivationHeight = std::nullopt,
+        const std::map<Consensus::UpgradeIndex, int>& upgradeOverrides = {}) {
         keyConstants.strNetworkID = "test";
         strCurrencyUnits = "TAZ";
         keyConstants.bip44CoinType = 1;
@@ -598,11 +620,29 @@ public:
         // ZIP 204 assigns NU7 protocol version 170180 on Testnet.
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nProtocolVersion = 170180;
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight = nu7ActivationHeight.value_or(4465026);
+        // ZIP 280 assigns NU8 protocol version 170200 on Testnet. NU8 activates at
+        // 4,726,000, as in Zakura (zakura-chain parameters/constants.rs, zakura #2956) and
+        // Common's Testnet table (zcash_protocol consensus.rs, common #853).
+        consensus.vUpgrades[Consensus::UPGRADE_NU8].nProtocolVersion = 170200;
+        consensus.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight = nu8ActivationHeight.value_or(4726000);
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nProtocolVersion = 0x7FFFFFFF;
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+        for (const auto& [idx, height] : upgradeOverrides) {
+            if (consensus.vUpgrades[idx].nActivationHeight != height) {
+                consensus.vUpgrades[idx].nActivationHeight = height;
+                // Changing an upgrade's activation height diverges the chain from public
+                // Testnet, so public Testnet activation block hashes no longer apply to
+                // this upgrade or any subsequent upgrade.
+                for (int j = idx; j < Consensus::MAX_NETWORK_UPGRADES; ++j) {
+                    consensus.vUpgrades[j].hashActivationBlock = std::nullopt;
+                }
+            }
+        }
         // A test height need not be a multiple of 3, as on Zakura's configured testnets.
-        ValidateUpgradeTable(consensus, !nu7ActivationHeight.has_value());
+        ValidateUpgradeTable(
+            consensus,
+            !nu7ActivationHeight.has_value() && !nu8ActivationHeight.has_value() && upgradeOverrides.empty());
 
         // ZIP 237 INITIAL_NSM_VALUE_BALANCE, measured at 2,975,999 (as in Zakura).
         consensus.nInitialNSMValueBalance = 55768414957;
@@ -743,9 +783,11 @@ public:
             // at HeightForHalving(3) under ZIP 218. They keep the same number of periods.
             const int rev2EndHeight = Consensus::NU7AdjustedFundingStreamHeight(
                 4476000, consensus.GetActivationHeight(Consensus::UPGRADE_NU7));
-            consensus.AddZIP207FundingStream(
+            // ZIP 1018 moves the grants share to the FDLDF lockbox from NU8 until
+            // E = 4,497,948. Testnet's NU8 height is after E, so FDLDF never pays here
+            // unless a test sets an earlier NU8 height.
+            consensus.AddZIP1018GrantsStreams(
                 keyConstants,
-                Consensus::FS_FPF_ZCG_H3,
                 nu6_1Activation,
                 rev2EndHeight,
                 fpf_addresses_h3);
@@ -884,6 +926,30 @@ public:
             };
         assert(vFoundersRewardAddress.size() <= consensus.GetLastFoundersRewardBlockHeight(0));
     }
+
+    void SetMessageStart(const CMessageHeader::MessageStartChars& messageStart)
+    {
+        memcpy(pchMessageStart, messageStart, CMessageHeader::MESSAGE_START_SIZE);
+    }
+
+    void ClearSeeds()
+    {
+        vSeeds.clear();
+        vFixedSeeds.clear();
+    }
+
+    void SetCoinbaseMustBeShielded(bool fMustBeShielded)
+    {
+        consensus.fCoinbaseMustBeShielded = fMustBeShielded;
+    }
+
+    void UpdateNetworkUpgradeParametersForTesting(Consensus::UpgradeIndex idx, int nActivationHeight)
+    {
+        // Only NU8 has no constructor-derived state in CTestNetParams (funding streams,
+        // future timestamp soft fork height, etc.).
+        assert(idx == Consensus::UPGRADE_NU8);
+        consensus.vUpgrades[idx].nActivationHeight = nActivationHeight;
+    }
 };
 static CTestNetParams testNetParams;
 
@@ -959,6 +1025,11 @@ public:
         // Regtest uses the Testnet protocol version (ZIP 204).
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nProtocolVersion = 170180;
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight =
+            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+        // Regtest uses the Testnet NU8 protocol version (ZIP 280). Regtest activates NU8
+        // only through -nuparams=42e13092:<height>.
+        consensus.vUpgrades[Consensus::UPGRADE_NU8].nProtocolVersion = 170200;
+        consensus.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nProtocolVersion = 0x7FFFFFFF;
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nActivationHeight =
@@ -1037,7 +1108,7 @@ public:
         consensus.vUpgrades[idx].nActivationHeight = nActivationHeight;
     }
 
-    void UpdateFundingStreamParameters(Consensus::FundingStreamIndex idx, Consensus::FundingStream fs)
+    void UpdateFundingStreamParameters(Consensus::FundingStreamIndex idx, std::optional<Consensus::FundingStream> fs)
     {
         assert(idx >= Consensus::FIRST_FUNDING_STREAM && idx < Consensus::MAX_FUNDING_STREAMS);
         consensus.vFundingStreams[idx] = fs;
@@ -1045,7 +1116,7 @@ public:
 
     void UpdateOnetimeLockboxDisbursementParameters(
         Consensus::OnetimeLockboxDisbursementIndex idx,
-        Consensus::OnetimeLockboxDisbursement ld)
+        std::optional<Consensus::OnetimeLockboxDisbursement> ld)
     {
         assert(idx >= Consensus::FIRST_ONETIME_LOCKBOX_DISBURSEMENT && idx < Consensus::MAX_ONETIME_LOCKBOX_DISBURSEMENTS);
         consensus.vOnetimeLockboxDisbursements[idx] = ld;
@@ -1078,8 +1149,23 @@ public:
         consensus.nTestNSMReissuanceHeight = nHeight;
     }
 
-    void SetRegTestZIP209Enabled() {
-        fZIP209Enabled = true;
+    void UpdateCheckpoints(const MapCheckpoints& checkpoints)
+    {
+        checkpointData.mapCheckpoints = checkpoints;
+    }
+
+    const MapCheckpoints& GetCheckpoints() const
+    {
+        return checkpointData.mapCheckpoints;
+    }
+
+    void UpdateRequireStandard(bool requireStandard)
+    {
+        fRequireStandard = requireStandard;
+    }
+
+    void SetRegTestZIP209Enabled(bool enabled = true) {
+        fZIP209Enabled = enabled;
     }
 
     void SetRegTestAcceptUnvalidatedPow() {
@@ -1118,6 +1204,11 @@ std::unique_ptr<CChainParams> CreateChainParamsWithNU7ForTesting(const std::stri
         return std::make_unique<CTestNetParams>(nu7ActivationHeight);
     }
     throw std::runtime_error(strprintf("%s: unsupported chain %s", __func__, chain));
+}
+
+std::unique_ptr<CChainParams> CreateTestnetParamsWithNU8ForTesting(int nu8ActivationHeight, std::optional<int> nu7ActivationHeight)
+{
+    return std::make_unique<CTestNetParams>(nu7ActivationHeight, nu8ActivationHeight);
 }
 
 const CChainParams& Params() {
@@ -1218,14 +1309,138 @@ void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivation
     regTestParams.UpdateNetworkUpgradeParameters(idx, nActivationHeight);
 }
 
-void UpdateFundingStreamParameters(Consensus::FundingStreamIndex idx, Consensus::FundingStream fs)
+std::optional<std::string> ParseNetworkUpgradeParam(
+    const std::string& value, Consensus::UpgradeIndex& idx, int& nActivationHeight)
+{
+    std::vector<std::string> vDeploymentParams;
+    boost::split(vDeploymentParams, value, boost::is_any_of(":"));
+    if (vDeploymentParams.size() != 2) {
+        return "Network upgrade parameters malformed, expecting hexBranchId:activationHeight";
+    }
+    if (!ParseInt32(vDeploymentParams[1], &nActivationHeight)) {
+        return strprintf("Invalid nActivationHeight (%s)", vDeploymentParams[1]);
+    }
+    // Exclude Sprout from upgrades
+    for (auto i = Consensus::BASE_SPROUT + 1; i < Consensus::MAX_NETWORK_UPGRADES; ++i) {
+        if (vDeploymentParams[0].compare(HexInt(NetworkUpgradeInfo[i].nBranchId)) == 0) {
+            idx = Consensus::UpgradeIndex(i);
+            return std::nullopt;
+        }
+    }
+    return strprintf("Invalid network upgrade (%s)", vDeploymentParams[0]);
+}
+
+std::optional<std::string> ConfigureTestnetFromArgs()
+{
+    assert(pCurrentParams == &testNetParams);
+
+    const bool fMagic = mapArgs.count("-testnetmagic") > 0;
+    const std::vector<std::string>& nuparams = mapMultiArgs["-nuparams"];
+    const bool fAllowUnshieldedCoinbase = mapArgs.count("-allowunshieldedcoinbase") > 0;
+
+    if (!fMagic) {
+        if (!nuparams.empty()) {
+            return "-nuparams on Testnet requires -testnetmagic.";
+        }
+        if (fAllowUnshieldedCoinbase) {
+            return "-allowunshieldedcoinbase requires -testnetmagic.";
+        }
+        testNetParams = CTestNetParams();
+        return std::nullopt;
+    }
+
+    const std::string& magicHex = mapArgs["-testnetmagic"];
+    if (magicHex.size() != 2 * CMessageHeader::MESSAGE_START_SIZE || !IsHex(magicHex)) {
+        return strprintf("-testnetmagic must be %d hex digits (got %s).",
+            2 * CMessageHeader::MESSAGE_START_SIZE, magicHex);
+    }
+    const std::vector<unsigned char> magicBytes = ParseHex(magicHex);
+    CMessageHeader::MessageStartChars magic;
+    std::copy(magicBytes.begin(), magicBytes.end(), magic);
+    // Zakura reserves the Mainnet and Regtest magics (ParametersBuilder::with_network_magic).
+    // zcashd also reserves the public Testnet magic, so these options never change the
+    // rules of a node on the public Testnet.
+    const CTestNetParams publicTestnet;
+    for (const CChainParams* reserved : {(const CChainParams*)&mainParams, (const CChainParams*)&publicTestnet, (const CChainParams*)&regTestParams}) {
+        if (memcmp(magic, reserved->MessageStart(), CMessageHeader::MESSAGE_START_SIZE) == 0) {
+            return strprintf("-testnetmagic may not be the %s network magic.", reserved->NetworkIDString());
+        }
+    }
+
+    // Zakura overlays the configured heights on the public Testnet heights
+    // (ParametersBuilder::with_activation_height_overlay).
+    std::map<Consensus::UpgradeIndex, int> overrides;
+    for (const auto& value : nuparams) {
+        Consensus::UpgradeIndex idx;
+        int nActivationHeight;
+        if (auto error = ParseNetworkUpgradeParam(value, idx, nActivationHeight)) {
+            return error;
+        }
+        // Zakura has no test dummy upgrade and builds ZFuture only under zcash_unstable.
+        if (idx == Consensus::UPGRADE_TESTDUMMY || idx == Consensus::UPGRADE_ZFUTURE) {
+            return strprintf("Network upgrade %s cannot be scheduled on Testnet.", NetworkUpgradeInfo[idx].strName);
+        }
+        // Zakura rejects negative heights and height 0, which belongs to genesis.
+        if (nActivationHeight <= 0) {
+            return strprintf("Invalid nActivationHeight (%d) for %s on Testnet: must be positive.",
+                nActivationHeight, NetworkUpgradeInfo[idx].strName);
+        }
+        if (!overrides.emplace(idx, nActivationHeight).second) {
+            return strprintf("Duplicate -nuparams entry for %s.", NetworkUpgradeInfo[idx].strName);
+        }
+    }
+
+    // Zakura rejects upgrades out of order, and an overlay that gives two upgrades the
+    // same height.
+    std::optional<int> previousHeight;
+    std::string previousName;
+    for (int i = Consensus::UPGRADE_OVERWINTER; i < Consensus::UPGRADE_ZFUTURE; ++i) {
+        const auto idx = Consensus::UpgradeIndex(i);
+        const auto overridden = overrides.find(idx);
+        const int height = overridden != overrides.end()
+            ? overridden->second
+            : publicTestnet.GetConsensus().vUpgrades[idx].nActivationHeight;
+        if (height == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
+            continue;
+        }
+        if (previousHeight.has_value() && height <= *previousHeight) {
+            return strprintf("Network upgrade %s at height %d must activate after %s at height %d.",
+                NetworkUpgradeInfo[idx].strName, height, previousName, *previousHeight);
+        }
+        previousHeight = height;
+        previousName = NetworkUpgradeInfo[idx].strName;
+    }
+
+    // Moving an upgrade that bounds a fixed Testnet funding stream throws from the
+    // stream checks; report it as an error instead of aborting init.
+    std::optional<CTestNetParams> configured;
+    try {
+        configured.emplace(std::nullopt, std::nullopt, overrides);
+    } catch (const std::exception& e) {
+        return strprintf("-nuparams gives Testnet an unsupported upgrade schedule: %s", e.what());
+    }
+    CTestNetParams& params = *configured;
+    params.SetMessageStart(magic);
+    params.ClearSeeds();
+    // Zakura's allow_unshielded_coinbase_spends (Transaction::coinbase_spend_restriction).
+    params.SetCoinbaseMustBeShielded(!GetBoolArg("-allowunshieldedcoinbase", false));
+    testNetParams = params;
+    return std::nullopt;
+}
+
+void UpdateTestnetNetworkUpgradeParametersForTesting(Consensus::UpgradeIndex idx, int nActivationHeight)
+{
+    testNetParams.UpdateNetworkUpgradeParametersForTesting(idx, nActivationHeight);
+}
+
+void UpdateFundingStreamParameters(Consensus::FundingStreamIndex idx, std::optional<Consensus::FundingStream> fs)
 {
     regTestParams.UpdateFundingStreamParameters(idx, fs);
 }
 
 void UpdateOnetimeLockboxDisbursementParameters(
     Consensus::OnetimeLockboxDisbursementIndex idx,
-    Consensus::OnetimeLockboxDisbursement ld)
+    std::optional<Consensus::OnetimeLockboxDisbursement> ld)
 {
     regTestParams.UpdateOnetimeLockboxDisbursementParameters(idx, ld);
 }
@@ -1252,4 +1467,23 @@ void UpdateRegtestInitialNSMValueBalance(std::optional<CAmount> balance)
 void UpdateRegtestNSMReissuanceHeightForTesting(std::optional<int> nHeight)
 {
     regTestParams.UpdateTestNSMReissuanceHeight(nHeight);
+}
+
+MapCheckpoints UpdateRegtestCheckpointsForTesting(const MapCheckpoints& checkpoints)
+{
+    MapCheckpoints previous = regTestParams.GetCheckpoints();
+    regTestParams.UpdateCheckpoints(checkpoints);
+    return previous;
+}
+
+bool UpdateRegtestRequireStandardForTesting(bool requireStandard)
+{
+    const bool previous = regTestParams.RequireStandard();
+    regTestParams.UpdateRequireStandard(requireStandard);
+    return previous;
+}
+
+void UpdateRegtestZIP209EnabledForTesting(bool enabled)
+{
+    regTestParams.SetRegTestZIP209Enabled(enabled);
 }

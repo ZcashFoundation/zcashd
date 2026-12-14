@@ -7,6 +7,7 @@
 #include "rpc/client.h"
 
 #include "consensus/merkle.h"
+#include "core_io.h"
 #include "fs.h"
 #include "key_io.h"
 #include "main.h"
@@ -42,6 +43,8 @@
 #include <boost/format.hpp>
 
 #include <univalue.h>
+
+#include <rust/bridge.h>
 
 using namespace std;
 
@@ -1824,5 +1827,157 @@ BOOST_AUTO_TEST_CASE(rpc_gettransaction_status_blossom)
     RegtestDeactivateBlossom();
 }
 
+BOOST_AUTO_TEST_CASE(rpc_z_mergetoaddress_pq_foreign_receiver)
+{
+    (void) RegtestActivateNU8(false);
+    struct RestoreParams {
+        ~RestoreParams() { RegtestDeactivateNU8(); }
+    } restore;
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    if (!pwalletMain->HaveMnemonicSeed()) {
+        pwalletMain->GenerateNewSeed();
+    }
+    const auto account0 = pwalletMain->GenerateNewUnifiedSpendingKey().second;
+    const auto account1 = pwalletMain->GenerateNewUnifiedSpendingKey().second;
+
+    auto res0 = pwalletMain->GenerateUnifiedAddress(
+        account0, {ReceiverType::PQ, ReceiverType::Orchard}, libzcash::diversifier_index_t(0));
+    auto* ua0 = std::get_if<std::pair<libzcash::UnifiedAddress, libzcash::diversifier_index_t>>(&res0);
+    BOOST_REQUIRE(ua0 != nullptr);
+
+    auto res1 = pwalletMain->GenerateUnifiedAddress(
+        account1, {ReceiverType::PQ}, libzcash::diversifier_index_t(0));
+    auto* ua1 = std::get_if<std::pair<libzcash::UnifiedAddress, libzcash::diversifier_index_t>>(&res1);
+    BOOST_REQUIRE(ua1 != nullptr);
+
+    KeyIO keyIO(Params());
+    const std::string ownPqStr = keyIO.EncodePaymentAddress(ua0->first);
+    const libzcash::PqTransparentReceiver foreignPq(
+        PQ_SCHEME_BONSAI, uint256S("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"));
+
+    // Mixed Revision 2 UA pairing account 0's own Orchard receiver with a foreign PQ receiver.
+    // GetUFVKIdForAddress would skip the unknown PQ receiver and match account 0 via Orchard;
+    // z_mergetoaddress must validate the PQ receiver directly and reject this destination/source.
+    libzcash::UnifiedAddress mixedOrchardForeignPq(libzcash::UnifiedAddressRevision::R2);
+    BOOST_REQUIRE(mixedOrchardForeignPq.AddReceiver(ua0->first.GetOrchardReceiver().value()));
+    BOOST_REQUIRE(mixedOrchardForeignPq.AddReceiver(foreignPq));
+    const std::string mixedOrchardForeignPqStr = keyIO.EncodePaymentAddress(mixedOrchardForeignPq);
+
+    // Foreign PQ-only Revision 2 UA.
+    libzcash::UnifiedAddress foreignPqOnly(libzcash::UnifiedAddressRevision::R2);
+    BOOST_REQUIRE(foreignPqOnly.AddReceiver(foreignPq));
+    const std::string foreignPqOnlyStr = keyIO.EncodePaymentAddress(foreignPqOnly);
+
+    // Mixed Revision 2 UA pairing account 0's own Orchard receiver with account 1's PQ receiver.
+    libzcash::UnifiedAddress crossAccountDest(libzcash::UnifiedAddressRevision::R2);
+    BOOST_REQUIRE(crossAccountDest.AddReceiver(ua0->first.GetOrchardReceiver().value()));
+    BOOST_REQUIRE(crossAccountDest.AddReceiver(ua1->first.GetPqReceiver().value()));
+    const std::string crossAccountDestStr = keyIO.EncodePaymentAddress(crossAccountDest);
+
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\"] " + mixedOrchardForeignPqStr,
+        "PQ coins merge only to an issued PQ address of the same account.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\"] " + foreignPqOnlyStr,
+        "PQ coins merge only to an issued PQ address of the same account.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\"] " + crossAccountDestStr,
+        "PQ coins merge only to an issued PQ address of the same account.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + mixedOrchardForeignPqStr + "\"] " + ownPqStr,
+        "PQ addresses to merge must belong to one account of this wallet.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\",\"" + crossAccountDestStr + "\"] " + ownPqStr,
+        "PQ addresses to merge must belong to one account of this wallet.");
+}
+
+BOOST_AUTO_TEST_CASE(fundrawtransaction_refuses_v7)
+{
+    const CScript opTrue = CScript() << OP_TRUE;
+    const CScript spk = GetScriptForDestination(CScriptID(opTrue));
+    const CScript scriptSig = CScript() << ToByteVector(opTrue);
+    const std::vector<uint8_t> sigBytes(scriptSig.begin(), scriptSig.end());
+    const std::vector<uint8_t> spkBytes(spk.begin(), spk.end());
+
+    auto builder = v7_test::new_builder();
+    builder->set_header(NetworkUpgradeInfo[Consensus::UPGRADE_NU8].nBranchId, 0);
+    builder->add_legacy_input(std::array<uint8_t, 32>{1}, 0, {sigBytes.data(), sigBytes.size()}, 0xffffffff, 1000);
+    builder->add_legacy_output(1000, {spkBytes.data(), spkBytes.size()});
+    const auto bytes = builder->build();
+    CDataStream ss(
+        reinterpret_cast<const char*>(bytes.data()),
+        reinterpret_cast<const char*>(bytes.data() + bytes.size()),
+        SER_NETWORK, PROTOCOL_VERSION);
+    CTransaction v7Tx;
+    ss >> v7Tx;
+    BOOST_REQUIRE(v7Tx.IsV7());
+
+    try {
+        CallRPC("fundrawtransaction " + EncodeHexTx(v7Tx));
+        BOOST_ERROR("fundrawtransaction accepted a v7 transaction");
+    } catch (const std::runtime_error& e) {
+        BOOST_CHECK_EQUAL(e.what(), std::string("fundrawtransaction does not support v7 transactions"));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_walletpassphrase_relocks_on_error)
+{
+    SecureString strWalletPass;
+    strWalletPass.reserve(100);
+    strWalletPass = "pq-timer-pass";
+
+    PushCurrentDirectory push_dir(GetArg("-datadir", "/tmp/thisshouldnothappen"));
+    BOOST_REQUIRE(pwalletMain->EncryptWallet(strWalletPass));
+    BOOST_REQUIRE(pwalletMain->IsLocked());
+
+    // 1. Without a timer interface registered, RPCRunLater throws and walletpassphrase must
+    //    re-lock the wallet rather than leaving it unlocked with no auto-lock timer.
+    BOOST_CHECK_THROW(CallRPC("walletpassphrase pq-timer-pass 60"), std::runtime_error);
+    BOOST_CHECK(pwalletMain->IsLocked());
+    BOOST_CHECK_EQUAL(nWalletUnlockTime, 0);
+
+    // 2. With a timer interface registered, arming the timer happens before
+    //    RescanForPqWatchKeys(); if the rescan throws (e.g. unreadable block on disk),
+    //    walletpassphrase still re-locks the wallet and resets nWalletUnlockTime.
+    struct DummyTimer : public RPCTimerBase {};
+    struct RecordingTimerInterface : public RPCTimerInterface {
+        int armedCount = 0;
+        const char* Name() override { return "test-recording-timer"; }
+        RPCTimerBase* NewTimer(std::function<void(void)>&, int64_t) override
+        {
+            armedCount++;
+            return new DummyTimer();
+        }
+    } timerInterface;
+    struct ScopedTimerInterface {
+        RPCTimerInterface* iface;
+        explicit ScopedTimerInterface(RPCTimerInterface* i) : iface(i) { RPCRegisterTimerInterface(iface); }
+        ~ScopedTimerInterface() { RPCUnregisterTimerInterface(iface); }
+    } scopedTimer(&timerInterface);
+
+    CBlock fakeBlock;
+    fakeBlock.nTime = GetTime();
+    uint256 fakeHash = fakeBlock.GetHash();
+    CBlockIndex fakeIndex(fakeBlock);
+    fakeIndex.phashBlock = &fakeHash;
+    fakeIndex.nHeight = 0;
+    fakeIndex.nStatus = BLOCK_HAVE_DATA; // triggers ReadBlockFromDisk failure (invalid disk pos)
+    CBlockIndex* prevTip = chainActive.Tip();
+    chainActive.SetTip(&fakeIndex);
+    struct RestoreTip {
+        CBlockIndex* prev;
+        ~RestoreTip() { chainActive.SetTip(prev); }
+    } restoreTip{prevTip};
+
+    {
+        LOCK(pwalletMain->cs_wallet);
+        pwalletMain->nPqRescanHeight = 0;
+    }
+    BOOST_CHECK_THROW(CallRPC("walletpassphrase pq-timer-pass 60"), std::runtime_error);
+    BOOST_CHECK_EQUAL(timerInterface.armedCount, 1);
+    BOOST_CHECK(pwalletMain->IsLocked());
+    BOOST_CHECK_EQUAL(nWalletUnlockTime, 0);
+}
 
 BOOST_AUTO_TEST_SUITE_END()

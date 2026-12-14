@@ -7,7 +7,6 @@
 # Test proper expiry for transactions >= version 4
 #
 
-from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, \
     connect_nodes_bi, sync_blocks, start_nodes, \
@@ -226,7 +225,7 @@ class MempoolTxExpiryTest(BitcoinTestFramework):
         print("Splitting network...")
         self.split_network()
 
-        print("\nBlockheight advances to just before expiring soon threshold.  Txs should be rejected from entering mempool.")
+        print("\nBlockheight advances to just before expiring soon threshold. Txs that expire soon are still accepted, as in Zakura.")
         print("Balance before expire_shielded is sent: ", self.nodes[0].z_gettotalbalance())
         myopid = self.nodes[0].z_sendmany(z_alice, recipients, 1)
         expire_shielded = wait_and_assert_operationid_status(self.nodes[0], myopid)
@@ -260,14 +259,10 @@ class MempoolTxExpiryTest(BitcoinTestFramework):
 
         # Generate a block and enter the expiring soon threshold.
         self.nodes[2].generate(1)
-        # Node 2 mempool will reject a transaction which is expiring soon.
-        try:
-            rawtx = self.nodes[0].getrawtransaction(expire_shielded)
-            self.nodes[2].sendrawtransaction(rawtx)
-            assert(False)
-        except JSONRPCException as e:
-            errorString = e.error['message']
-            assert("tx-expiring-soon" in errorString)
+        # Like Zakura's, node 2's mempool accepts a transaction that expires soon.
+        rawtx = self.nodes[0].getrawtransaction(expire_shielded)
+        self.nodes[2].sendrawtransaction(rawtx)
+        assert(expire_shielded in self.nodes[2].getrawmempool())
 
 if __name__ == '__main__':
     MempoolTxExpiryTest().main()

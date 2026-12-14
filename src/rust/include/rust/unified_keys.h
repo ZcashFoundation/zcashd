@@ -46,6 +46,22 @@ UnifiedFullViewingKeyPtr* unified_full_viewing_key_parse(
     const char* str);
 
 /**
+ * Decodes `str` with Common as a unified full viewing key, then as a unified incoming
+ * viewing key, for `network`. If either decodes, writes whether it is a full viewing
+ * key, its ZIP 316 revision (0 or 2), and whether it holds a post-quantum (typecode
+ * 0x04) item, and returns `true`. Otherwise returns `false` and writes nothing.
+ *
+ * `unified_full_viewing_key_parse` returns null for a Revision 2 key; this function lets
+ * a caller name the revision of a key that it refuses.
+ */
+bool unified_viewing_key_inspect(
+    const char* network,
+    const char* str,
+    bool* is_full_ret,
+    unsigned char* revision_ret,
+    bool* has_pq_item_ret);
+
+/**
  * Serializes a unified full viewing key and returns its string representation.
  *
  * The returned string's memory must be freed by the caller using

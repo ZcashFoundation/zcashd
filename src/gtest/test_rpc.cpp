@@ -212,3 +212,72 @@ TEST(rpc, SidecarBuildDoesNotRegisterAddnodeRpc) {
     EXPECT_EQ(nullptr, table["addnode"]);
     EXPECT_NE(nullptr, table["getpeerinfo"]);
 }
+
+TEST(rpc, NetworkForkOptionsEnforceNetworkIsolation) {
+    struct NetworkForkTestCleanup {
+        ArgsTestingSetup args;
+        ~NetworkForkTestCleanup() {
+            ParseParameters(0, nullptr);
+            SelectParams(CBaseChainParams::TESTNET);
+            EXPECT_FALSE(ConfigureTestnetFromArgs().has_value());
+            SelectParams(CBaseChainParams::MAIN);
+        }
+    } cleanup;
+
+    auto validateForChain = [](const std::string& chain, const std::vector<std::string>& args, std::string* error) {
+        SelectParams(chain);
+        std::vector<const char*> argv{"zcashd"};
+        for (const auto& arg : args) {
+            argv.push_back(arg.c_str());
+        }
+        ParseParameters(argv.size(), argv.data());
+        return ValidateNetworkForkOptions(error);
+    };
+
+    std::string error;
+
+    // Mainnet rejects -testnetmagic, -allowunshieldedcoinbase, and -nuparams.
+    EXPECT_TRUE(validateForChain(CBaseChainParams::MAIN, {}, &error));
+    EXPECT_TRUE(error.empty());
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::MAIN, {"-testnetmagic=6e500003"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-testnetmagic may only be used on testnet."));
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::MAIN, {"-allowunshieldedcoinbase"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-allowunshieldedcoinbase may only be used on testnet with -testnetmagic."));
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::MAIN, {"-allowunshieldedcoinbase=0"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-allowunshieldedcoinbase may only be used on testnet with -testnetmagic."));
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::MAIN, {"-nuparams=42e13092:4720144"}, &error));
+    EXPECT_NE(std::string::npos, error.find("Network upgrade parameters may only be overridden on regtest, or on testnet with -testnetmagic."));
+
+    // Regtest rejects -testnetmagic and -allowunshieldedcoinbase, but allows -nuparams.
+    EXPECT_TRUE(validateForChain(CBaseChainParams::REGTEST, {}, &error));
+    EXPECT_TRUE(error.empty());
+
+    EXPECT_TRUE(validateForChain(CBaseChainParams::REGTEST, {"-nuparams=42e13092:200"}, &error));
+    EXPECT_TRUE(error.empty());
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::REGTEST, {"-testnetmagic=6e500003"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-testnetmagic may only be used on testnet."));
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::REGTEST, {"-allowunshieldedcoinbase"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-allowunshieldedcoinbase may only be used on testnet with -testnetmagic."));
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::REGTEST, {"-allowunshieldedcoinbase=0"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-allowunshieldedcoinbase may only be used on testnet with -testnetmagic."));
+
+    // Testnet delegates to ConfigureTestnetFromArgs().
+    EXPECT_TRUE(validateForChain(CBaseChainParams::TESTNET, {}, &error));
+    EXPECT_TRUE(error.empty());
+
+    EXPECT_TRUE(validateForChain(CBaseChainParams::TESTNET, {"-testnetmagic=6e500003"}, &error));
+    EXPECT_TRUE(error.empty());
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::TESTNET, {"-nuparams=42e13092:4720144"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-nuparams on Testnet requires -testnetmagic."));
+
+    EXPECT_FALSE(validateForChain(CBaseChainParams::TESTNET, {"-allowunshieldedcoinbase"}, &error));
+    EXPECT_NE(std::string::npos, error.find("-allowunshieldedcoinbase requires -testnetmagic."));
+}

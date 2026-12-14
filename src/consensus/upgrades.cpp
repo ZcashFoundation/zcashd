@@ -77,6 +77,11 @@ const struct NUInfo NetworkUpgradeInfo[] = {
         .strInfo = "See https://z.cash/upgrade/nu7/ for details.",
     },
     {
+        .nBranchId = 0x42e13092,
+        .strName = "NU8",
+        .strInfo = "See https://z.cash/upgrade/nu8/ for details.",
+    },
+    {
         .nBranchId = 0xffffffff,
         .strName = "ZFUTURE",
         .strInfo = "Future network upgrade (integration testing only)",

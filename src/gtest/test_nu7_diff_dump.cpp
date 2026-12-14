@@ -66,6 +66,7 @@ std::string UpgradeName(int epoch)
         {Consensus::UPGRADE_HEARTWOOD, "Heartwood"}, {Consensus::UPGRADE_CANOPY, "Canopy"},
         {Consensus::UPGRADE_NU5, "Nu5"}, {Consensus::UPGRADE_NU6, "Nu6"}, {Consensus::UPGRADE_NU6_1, "Nu6_1"},
         {Consensus::UPGRADE_NU6_2, "Nu6_2"}, {Consensus::UPGRADE_NU6_3, "Nu6_3"}, {Consensus::UPGRADE_NU7, "Nu7"},
+        {Consensus::UPGRADE_NU8, "Nu8"},
     };
     auto it = names.find(epoch);
     return it == names.end() ? strprintf("Unknown:%d", epoch) : it->second;
@@ -380,7 +381,7 @@ public:
             for (const auto& [key, group, version] : std::vector<std::tuple<std::string, uint32_t, int32_t>>{
                      {"v4", SAPLING_VERSION_GROUP_ID, SAPLING_TX_VERSION},
                      {"v5", ZIP225_VERSION_GROUP_ID, ZIP225_TX_VERSION},
-                     {"v6", ZIP248_VERSION_GROUP_ID, ZIP248_TX_VERSION}}) {
+                     {"v6", V6_VERSION_GROUP_ID, V6_TX_VERSION}}) {
                 CMutableTransaction mtx;
                 mtx.fOverwintered = true;
                 mtx.nVersionGroupId = group;
@@ -427,12 +428,16 @@ TEST(NU7Diff, DISABLED_Dump) {
     }
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_NU7, 300);
 
-    const auto testnetA1 = CreateChainParamsWithNU7ForTesting(CBaseChainParams::TESTNET, 4200000);
-    const auto testnetA2 = CreateChainParamsWithNU7ForTesting(CBaseChainParams::TESTNET, 4187001);
+    // Zakura's committed dump predates Testnet NU8, so the Testnet scenarios leave NU8
+    // unscheduled. The NU8 dump (qa/zcash/nu8-diff) compares the real Testnet with NU8.
+    constexpr int noNU8 = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const auto testnetA1 = CreateTestnetParamsWithNU8ForTesting(noNU8, 4200000);
+    const auto testnetA2 = CreateTestnetParamsWithNU8ForTesting(noNU8, 4187001);
+    const auto testnetReal = CreateTestnetParamsWithNU8ForTesting(noNU8, 4465026);
     const std::vector<Scenario> scenarios{
         {"testnet-A1", *testnetA1, 4200000, 4198000, 16200000, true, true},
         {"testnet-A2", *testnetA2, 4187001, 4185001, 16187001, true, false},
-        {"testnet-real", Params(CBaseChainParams::TESTNET), 4465026, 4463026, 16465026, true, true},
+        {"testnet-real", *testnetReal, 4465026, 4463026, 16465026, true, true},
         {"mainnet-real", Params(CBaseChainParams::MAIN), 3543405, 3541405, 15543405, false, true},
         {"regtest-R", Params(CBaseChainParams::REGTEST), 300, 1, 2000000, false, true},
     };

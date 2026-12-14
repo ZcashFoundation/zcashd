@@ -20,7 +20,7 @@ repository = "https://github.com/zcash/zcash"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 edition = "2018"
-rust-version = "1.96"
+rust-version = "1.97"
 
 [package.metadata.vet]
 store = { path = "./qa/supply-chain" }
@@ -35,11 +35,14 @@ name = "zcashd-wallet-tool"
 path = "src/rust/bin/wallet_tool.rs"
 
 [dependencies]
-bellman = { version = "=2.2.0", package = "zakura-bellman" }
+# The zakura-* crates are Common's crates.io release that Zakura links (=7.0.0-alpha.8 since
+# Zakura v1.9.3), so both nodes run the same consensus code. Move them only when Zakura
+# moves, and keep qa/zcash/nu8-pins/check.py on that Zakura release.
+bellman = { version = "=7.0.0-alpha.8", package = "zakura-bellman" }
 bip0039 = { version = "0.12", features = ["std", "all-languages"] }
 blake2b_simd = "1"
 blake2s_simd = "1"
-bls12_381 = { version = "=2.2.0", package = "zakura-bls12-381" }
+bls12_381 = { version = "=7.0.0-alpha.8", package = "zakura-bls12-381" }
 bridgetree = "0.7.1"
 byteorder = "1"
 crossbeam-channel = "0.5"
@@ -48,28 +51,31 @@ group = "0.14"
 hex = "0.4"
 incrementalmerkletree = "0.8"
 libc = "0.2"
-jubjub = { version = "=2.2.0", package = "zakura-jubjub" }
+jubjub = { version = "=7.0.0-alpha.8", package = "zakura-jubjub" }
 memuse = "0.2"
 nonempty = "0.11"
-orchard = { version = "=2.2.0", package = "zakura-orchard", default-features = false }
-pasta_curves = { version = "=2.2.0", package = "zakura-pasta-curves" }
-sapling = { package = "zakura-sapling-crypto", version = "=2.2.0", features = ["temporary-zcashd"] }
-secp256k1 = "0.29"
+orchard = { version = "=7.0.0-alpha.8", package = "zakura-orchard", default-features = false, features = ["backend-halo2", "circuit", "multicore", "std", "zip32-addresses"] }
+pasta_curves = { version = "=7.0.0-alpha.8", package = "zakura-pasta-curves" }
+sapling = { package = "zakura-sapling-crypto", version = "=7.0.0-alpha.8", features = ["temporary-zcashd"] }
+secp256k1 = "0.33"
 subtle = "2.2"
 rand_core = "0.6"
 rand_core_10 = { package = "rand_core", version = "0.10" }
-redjubjub = { version = "=2.2.0", package = "zakura-redjubjub" }
+redjubjub = { version = "=7.0.0-alpha.8", package = "zakura-redjubjub" }
 tracing = "0.1"
 tracing-core = "0.1"
 tracing-appender = "0.2"
-transparent = { package = "zakura-transparent", version = "=2.2.0" }
-zcash_address = { version = "=2.2.0", package = "zakura-address" }
+transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.8" }
+zcash_address = { version = "=7.0.0-alpha.8", package = "zakura-address" }
 zcash_encoding = "0.4"
 zcash_history = "0.5.0"
-zcash_note_encryption = "0.4"
-zcash_primitives = { version = "=2.2.0", package = "zakura-primitives", features = ["temporary-zcashd", "transparent-inputs"] }
-zcash_proofs = { version = "=2.2.0", package = "zakura-proofs", features = ["directories"] }
-zcash_protocol = { version = "=2.2.0", package = "zakura-protocol", features = ["local-consensus"] }
+zcash_note_encryption = { version = "=7.0.0-alpha.8", package = "zakura-note-encryption", features = ["pre-zip-212"] }
+# `non-standard-fees` lets the wallet's v7 builder pay the ZIP 317 fee that the C++ wallet computes.
+zcash_primitives = { version = "=7.0.0-alpha.8", package = "zakura-primitives", features = ["non-standard-fees", "temporary-zcashd", "transparent-inputs"] }
+zcash_proofs = { version = "=7.0.0-alpha.8", package = "zakura-proofs", features = ["directories"] }
+zcash_protocol = { version = "=7.0.0-alpha.8", package = "zakura-protocol", features = ["local-consensus"] }
+# Common's interpreter for the legacy inputs of v7 transactions (decision D-9).
+zcash_script = { version = "=0.0.4-alpha.8", package = "zakura-zcash-script" }
 ed25519-zebra = "4"
 zeroize = "1.4.2"
 zip32 = "0.2"
@@ -109,7 +115,7 @@ macro_find_and_replace = "1"
 [dev-dependencies]
 incrementalmerkletree = { version = "0.8", features = ["test-dependencies"] }
 proptest = "1.0.0"
-zcash_primitives = { version = "=2.2.0", package = "zakura-primitives", features = ["temporary-zcashd", "transparent-inputs", "test-dependencies"] }
+zcash_primitives = { version = "=7.0.0-alpha.8", package = "zakura-primitives", features = ["temporary-zcashd", "transparent-inputs", "test-dependencies"] }
 
 
 [dependencies.tracing-subscriber]
@@ -119,5 +125,7 @@ features = ["ansi", "env-filter", "fmt", "time"]
 
 [profile.release]
 lto = 'thin'
-panic = 'abort'
+# Unwind, so the bridge panic guard (src/rust/src/ffi_guard.rs, decision D-16) can catch
+# a panic and return an error instead of crashing the node.
+panic = 'unwind'
 codegen-units = 1

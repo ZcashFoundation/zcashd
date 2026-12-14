@@ -20,16 +20,17 @@ from test_framework.util import (
 from test_framework.mininode import COIN
 from test_framework.zip317 import conventional_fee
 
+# Zakura's mempool holds at most this many connected transactions (parents, children and
+# siblings), and the mempool here applies the same limit.
+MAX_MEMPOOL_PACKAGE_TRANSACTIONS = 3
+
 def satoshi_round(amount):
     return  Decimal(amount).quantize(Decimal('0.00000001'), rounding=ROUND_DOWN)
 
 class MempoolPackagesTest(BitcoinTestFramework):
-    limitdescendantcount = 120
 
     def setup_network(self):
         base_args = [
-            '-limitdescendantcount=%d' % (self.limitdescendantcount,),
-            '-maxorphantx=%d' % (self.limitdescendantcount,),
             '-debug',
             '-allowdeprecated=getnewaddress',
             '-allowdeprecated=createrawtransaction',
@@ -37,7 +38,7 @@ class MempoolPackagesTest(BitcoinTestFramework):
         ]
         self.nodes = []
         self.nodes.append(start_node(0, self.options.tmpdir, base_args))
-        self.nodes.append(start_node(1, self.options.tmpdir, base_args + ["-limitancestorcount=5"]))
+        self.nodes.append(start_node(1, self.options.tmpdir, base_args))
         connect_nodes(self.nodes[0], 1)
         self.is_network_split = False
         self.sync_all()
@@ -57,6 +58,15 @@ class MempoolPackagesTest(BitcoinTestFramework):
         assert(len(fulltx['vout']) == num_outputs) # make sure we didn't generate a change output
         return (txid, send_value)
 
+    # Check that a transaction spending parent_txid:vout would make a package too large
+    def assert_package_refused(self, node, parent_txid, vout, value, fee):
+        try:
+            self.chain_transaction(node, parent_txid, vout, value, fee, 1)
+        except JSONRPCException as e:
+            assert 'too-long-mempool-chain' in e.error['message'], e.error['message']
+        else:
+            assert False, "the mempool accepted a fourth transaction in a package"
+
     def run_test(self):
         ''' Mine some blocks and have them mature. '''
         self.nodes[0].generate(101)
@@ -66,17 +76,17 @@ class MempoolPackagesTest(BitcoinTestFramework):
         value = utxo[0]['amount']
 
         fee = conventional_fee(10)
-        # 100 transactions off a confirmed tx should be fine
+        # A chain of three transactions off a confirmed transaction is accepted.
         chain = []
-        for i in range(100):
+        for i in range(MAX_MEMPOOL_PACKAGE_TRANSACTIONS):
             (txid, sent_value) = self.chain_transaction(self.nodes[0], txid, 0, value, fee, 1)
             value = sent_value
             chain.append(txid)
 
-        # Check mempool has 100 transactions in it, and descendant
-        # count and fees should look correct
+        # Check that the mempool has the chain, and that descendant count and fees
+        # look correct.
         mempool = self.nodes[0].getrawmempool(True)
-        assert_equal(len(mempool), 100)
+        assert_equal(len(mempool), MAX_MEMPOOL_PACKAGE_TRANSACTIONS)
         descendant_count = 1
         descendant_fees = 0
         descendant_size = 0
@@ -100,11 +110,8 @@ class MempoolPackagesTest(BitcoinTestFramework):
             descendant_fees += mempool[x]['fee']
             assert_equal(mempool[x]['descendantfees'], descendant_fees * COIN + 1000)
 
-        # Adding one more transaction on to the chain should fail.
-        try:
-            self.chain_transaction(self.nodes[0], txid, vout, value, fee, 1)
-        except JSONRPCException:
-            print("too-long-ancestor-chain successfully rejected")
+        # A fourth transaction on the chain is refused.
+        self.assert_package_refused(self.nodes[0], txid, 0, value, fee)
 
         # Check that prioritising a tx before it's added to the mempool works
         [blockhash] = self.nodes[0].generate(1)
@@ -127,48 +134,22 @@ class MempoolPackagesTest(BitcoinTestFramework):
                 assert_equal(mempool[x]['modifiedfee'], mempool[x]['fee']+satoshi_round(0.00002))
             assert_equal(mempool[x]['descendantfees'], descendant_fees * COIN + 2000)
 
-        # TODO: check that node1's mempool is as expected
-
         # Reconsider the above block to clear the mempool again before the next test phase.
         self.nodes[0].reconsiderblock(blockhash)
         assert_equal(self.nodes[0].getbestblockhash(), blockhash)
         assert_equal(self.nodes[0].getrawmempool(True), {})
 
-        # TODO: test ancestor size limits
-
-        # Now test descendant chain limits
+        # Siblings count too: a parent with ten outputs takes two children, not three.
         txid = utxo[1]['txid']
         value = utxo[1]['amount']
         vout = utxo[1]['vout']
-
-        transaction_package = []
-        # First create one parent tx with 10 children
-        (txid, sent_value) = self.chain_transaction(self.nodes[0], txid, vout, value, fee, 10)
-        parent_transaction = txid
-        for i in range(10):
-            transaction_package.append({'txid': txid, 'vout': i, 'amount': sent_value})
-
-        errored_too_large = False
-        for i in range(self.limitdescendantcount):
-            utxo = transaction_package.pop(0)
-            try:
-                (txid, sent_value) = self.chain_transaction(self.nodes[0], utxo['txid'], utxo['vout'], utxo['amount'], fee, 10)
-                for j in range(10):
-                    transaction_package.append({'txid': txid, 'vout': j, 'amount': sent_value})
-                if i == self.limitdescendantcount-2:
-                    mempool = self.nodes[0].getrawmempool(True)
-                    assert_equal(mempool[parent_transaction]['descendantcount'], self.limitdescendantcount)
-            except JSONRPCException as e:
-                print(e.error['message'])
-                assert_equal(i, self.limitdescendantcount-1)
-                print("tx that would create too large descendant package successfully rejected")
-                errored_too_large = True
-        assert errored_too_large
-        assert_equal(len(transaction_package), self.limitdescendantcount * (10 - 1))
-
-        # TODO: check that node1's mempool is as expected
-
-        # TODO: test descendant size limits
+        (parent_transaction, sent_value) = self.chain_transaction(self.nodes[0], txid, vout, value, fee, 10)
+        for i in range(MAX_MEMPOOL_PACKAGE_TRANSACTIONS - 1):
+            self.chain_transaction(self.nodes[0], parent_transaction, i, sent_value, fee, 1)
+        mempool = self.nodes[0].getrawmempool(True)
+        assert_equal(mempool[parent_transaction]['descendantcount'], MAX_MEMPOOL_PACKAGE_TRANSACTIONS)
+        self.assert_package_refused(
+            self.nodes[0], parent_transaction, MAX_MEMPOOL_PACKAGE_TRANSACTIONS - 1, sent_value, fee)
 
         # Test reorg handling
         # First, the basics:
@@ -180,15 +161,15 @@ class MempoolPackagesTest(BitcoinTestFramework):
 
         # Now test the case where node1 has a transaction T in its mempool that
         # depends on transactions A and B which are in a mined block, and the
-        # block containing A and B is disconnected, AND B is not accepted back
-        # into node1's mempool because its ancestor count is too high.
+        # block containing A and B is disconnected, so that T and its ancestors
+        # make a package too large for the mempool, which then drops T.
 
-        # Create 8 transactions, like so:
+        # Create 3 transactions, like so:
         # Tx0 -> Tx1 (vout0)
-        #   \--> Tx2 (vout1) -> Tx3 -> Tx4 -> Tx5 -> Tx6 -> Tx7
+        #   \--> Tx2 (vout1)
         #
-        # Mine them in the next block, then generate a new tx8 that spends
-        # Tx1 and Tx7, and add to node1's mempool, then disconnect the
+        # Mine them in the next block, then generate a new tx3 that spends
+        # Tx1 and Tx2, and add to node1's mempool, then disconnect the
         # last block.
 
         # Create tx0 with 2 outputs
@@ -205,37 +186,35 @@ class MempoolPackagesTest(BitcoinTestFramework):
             outputs[self.nodes[0].getnewaddress()] = send_value
         rawtx = self.nodes[0].createrawtransaction(inputs, outputs)
         signedtx = self.nodes[0].signrawtransaction(rawtx)
-        txid = self.nodes[0].sendrawtransaction(signedtx['hex'])
-        tx0_id = txid
-        value = send_value
+        tx0_id = self.nodes[0].sendrawtransaction(signedtx['hex'])
 
-        # Create tx1
-        (tx1_id, tx1_value) = self.chain_transaction(self.nodes[0], tx0_id, 0, value, fee, 1)
-
-        # Create tx2-7
-        vout = 1
-        txid = tx0_id
-        for i in range(6):
-            (txid, sent_value) = self.chain_transaction(self.nodes[0], txid, vout, value, fee, 1)
-            vout = 0
-            value = sent_value
+        # Create tx1 and tx2
+        (tx1_id, tx1_value) = self.chain_transaction(self.nodes[0], tx0_id, 0, send_value, fee, 1)
+        (tx2_id, tx2_value) = self.chain_transaction(self.nodes[0], tx0_id, 1, send_value, fee, 1)
 
         # Mine these in a block
         self.nodes[0].generate(1)
         self.sync_all()
 
-        # Now generate tx8, with a big fee
-        inputs = [ {'txid' : tx1_id, 'vout': 0}, {'txid' : txid, 'vout': 0} ]
-        outputs = { self.nodes[0].getnewaddress() : send_value + value - 4*fee }
+        # Now generate tx3, with a big fee
+        inputs = [ {'txid' : tx1_id, 'vout': 0}, {'txid' : tx2_id, 'vout': 0} ]
+        outputs = { self.nodes[0].getnewaddress() : tx1_value + tx2_value - 4*fee }
         rawtx = self.nodes[0].createrawtransaction(inputs, outputs)
         signedtx = self.nodes[0].signrawtransaction(rawtx)
         txid = self.nodes[0].sendrawtransaction(signedtx['hex'])
         sync_mempools(self.nodes)
-        
+
         # Now try to disconnect the tip on each node...
         self.nodes[1].invalidateblock(self.nodes[1].getbestblockhash())
         self.nodes[0].invalidateblock(self.nodes[0].getbestblockhash())
         sync_blocks(self.nodes)
+
+        # Each node takes tx0, tx1 and tx2 back and drops tx3, which would make a
+        # package of four.
+        for node in self.nodes:
+            mempool = set(node.getrawmempool())
+            assert {tx0_id, tx1_id, tx2_id}.issubset(mempool), mempool
+            assert txid not in mempool
 
 if __name__ == '__main__':
     MempoolPackagesTest().main()

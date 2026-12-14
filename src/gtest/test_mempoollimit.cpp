@@ -133,17 +133,23 @@ TEST(MempoolLimitTests, MempoolCostAndEvictionWeight)
         EXPECT_EQ(MIN_TX_COST, evictionWeight);
     }
 
-    // Lower than standard fee
+    // Lower than the mempool's minimum fee: the mempool uses Zakura's 400 zatoshis per
+    // action, so the penalty starts below 800 rather than below MINIMUM_FEE.
     {
         auto builder = TransactionBuilder(Params(), 1, std::nullopt, testNote.tree.root());
         builder.AddSaplingSpend(sk, testNote.note, testNote.tree.witness());
         builder.AddSaplingOutput(fvk.ovk, pa, 25000, {});
-        static_assert(MINIMUM_FEE == 2000);
-        builder.SetFee(MINIMUM_FEE-1);
+        static_assert(MEMPOOL_MINIMUM_FEE == 800);
+        builder.SetFee(MEMPOOL_MINIMUM_FEE-1);
+        const CTransaction tx {builder.Build().GetTxOrThrow()};
 
-        auto [cost, evictionWeight] = MempoolCostAndEvictionWeight(builder.Build().GetTxOrThrow(), MINIMUM_FEE-1);
+        auto [cost, evictionWeight] = MempoolCostAndEvictionWeight(tx, MEMPOOL_MINIMUM_FEE-1);
         EXPECT_EQ(MIN_TX_COST, cost);
         EXPECT_EQ(MIN_TX_COST + LOW_FEE_PENALTY, evictionWeight);
+
+        auto [cost2, evictionWeight2] = MempoolCostAndEvictionWeight(tx, MEMPOOL_MINIMUM_FEE);
+        EXPECT_EQ(MIN_TX_COST, cost2);
+        EXPECT_EQ(MIN_TX_COST, evictionWeight2);
     }
 
     // Larger Tx
@@ -174,8 +180,14 @@ TEST(MempoolLimitTests, MempoolCostAndEvictionWeight)
         EXPECT_EQ(tx_usage, cost);
         EXPECT_EQ(tx_usage, evictionWeight);
 
-        // If we pay less than the conventional fee for 11 actions, we should incur a low fee penalty.
-        auto [cost2, evictionWeight2] = MempoolCostAndEvictionWeight(tx, zip317_fee-1);
+        // Paying less than the ZIP 317 fee but at least 400 per action incurs no penalty.
+        const CAmount mempool_fee = CalculateMempoolConventionalFee(11);
+        auto [cost1, evictionWeight1] = MempoolCostAndEvictionWeight(tx, mempool_fee);
+        EXPECT_EQ(tx_usage, cost1);
+        EXPECT_EQ(tx_usage, evictionWeight1);
+
+        // Paying less than 400 per action for 11 actions incurs the low fee penalty.
+        auto [cost2, evictionWeight2] = MempoolCostAndEvictionWeight(tx, mempool_fee-1);
         EXPECT_EQ(tx_usage, cost2);
         EXPECT_EQ(tx_usage + LOW_FEE_PENALTY, evictionWeight2);
     }

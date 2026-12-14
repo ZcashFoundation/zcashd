@@ -24,7 +24,10 @@ enum class ReceiverType: uint32_t {
     P2PKH = 0x00,
     P2SH = 0x01,
     Sapling = 0x02,
-    Orchard = 0x03
+    Orchard = 0x03,
+    // The post-quantum transparent receiver of output format 0 (ZIP 273; Common
+    // `PQ_FORMAT_0_TYPECODE`). Only Revision 2 Unified Addresses hold it.
+    PQ = 0x04
 };
 
 /**
@@ -51,12 +54,55 @@ typedef std::variant<
     std::pair<UnifiedAddress, diversifier_index_t>,
     UnifiedAddressGenerationError> UnifiedAddressGenerationResult;
 
+/**
+ * A post-quantum transparent receiver (ZIP 273 "Unified Address receiver"): a scheme
+ * byte and the 32-byte commitment that the output paying it carries. A scheme that
+ * zcashd-compat does not know still parses, as ZIP 316 requires of a consumer.
+ */
+class PqTransparentReceiver {
+public:
+    uint8_t scheme;
+    uint256 commitment;
+
+    PqTransparentReceiver() : scheme(0) {}
+    PqTransparentReceiver(uint8_t scheme, const uint256& commitment) :
+        scheme(scheme), commitment(commitment) {}
+
+    /** The receiver's 33 bytes in a Unified Address: the scheme, then the commitment. */
+    std::vector<uint8_t> ToBytes() const {
+        std::vector<uint8_t> bytes;
+        bytes.reserve(33);
+        bytes.push_back(scheme);
+        bytes.insert(bytes.end(), commitment.begin(), commitment.end());
+        return bytes;
+    }
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(scheme);
+        READWRITE(commitment);
+    }
+
+    friend inline bool operator==(const PqTransparentReceiver& a, const PqTransparentReceiver& b) {
+        return a.scheme == b.scheme && a.commitment == b.commitment;
+    }
+    friend inline bool operator!=(const PqTransparentReceiver& a, const PqTransparentReceiver& b) {
+        return !(a == b);
+    }
+    friend inline bool operator<(const PqTransparentReceiver& a, const PqTransparentReceiver& b) {
+        return a.scheme < b.scheme || (a.scheme == b.scheme && a.commitment < b.commitment);
+    }
+};
+
 /** A recipient address to which a unified address can be resolved */
 typedef std::variant<
     CKeyID,
     CScriptID,
     libzcash::SaplingPaymentAddress,
-    libzcash::OrchardRawAddress> RecipientAddress;
+    libzcash::OrchardRawAddress,
+    libzcash::PqTransparentReceiver> RecipientAddress;
 
 std::string DebugPrintRecipientAddress(const RecipientAddress& add);
 
@@ -123,6 +169,7 @@ public:
 typedef std::variant<
     OrchardRawAddress,
     SaplingPaymentAddress,
+    PqTransparentReceiver,
     CScriptID,
     CKeyID,
     UnknownReceiver> Receiver;

@@ -809,7 +809,8 @@ UniValue z_importviewingkey(const UniValue& params, bool fHelp)
             "1. \"vkey\"             (string, required) The viewing key (see z_exportviewingkey)\n"
             "2. rescan             (string, optional, default=\"whenkeyisnew\") Rescan the wallet for transactions - can be \"yes\", \"no\" or \"whenkeyisnew\"\n"
             "3. startHeight        (numeric, optional, default=0) Block height to start rescan from\n"
-            "\nNote: This call can take a long time to complete if rescan is true. Import of Unified viewing keys is not yet supported.\n"
+            "\nNote: This call can take a long time to complete if rescan is true. Import of Unified viewing keys is not yet supported;\n"
+            "the error names the ZIP 316 revision of a refused unified full or incoming viewing key.\n"
             "\nResult:\n"
             "{\n"
             "  \"address_type\" : \"xxxx\",                 (string) \"sprout\" or \"sapling\"\n"
@@ -862,6 +863,18 @@ UniValue z_importviewingkey(const UniValue& params, bool fHelp)
     const auto& chainparams = Params();
     KeyIO keyIO(chainparams);
     string strVKey = params[0].get_str();
+
+    // The wallet imports no unified viewing key (ZIP 316). The error names the revision
+    // that Common decodes, Revision 2 included (wd-15).
+    auto unifiedKey = libzcash::InspectUnifiedViewingKey(strVKey, chainparams);
+    if (unifiedKey.has_value()) {
+        throw JSONRPCError(
+            RPC_INVALID_ADDRESS_OR_KEY,
+            strprintf("Unified %s viewing key import is not yet supported (ZIP 316 Revision %d key).",
+                      unifiedKey.value().isFull ? "full" : "incoming",
+                      (int)unifiedKey.value().revision));
+    }
+
     auto viewingkey = keyIO.DecodeViewingKey(strVKey);
     if (!viewingkey.has_value()) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid viewing key");
@@ -985,6 +998,8 @@ UniValue z_exportviewingkey(const UniValue& params, bool fHelp)
             "https://zips.z.cash/protocol/protocol.pdf#addressandkeyencoding.\n"
             "z_importviewingkey can be used to import Sprout and Sapling exported in this format;\n"
             "import of unified viewing keys is not yet supported.\n"
+            "For a Unified Address, including a post-quantum (PQ) address, this returns the account's\n"
+            "ZIP 316 Revision 0 unified full viewing key, which holds no PQ item.\n"
             "\nArguments:\n"
             "1. \"zaddr\"   (string, required) The zaddr for the viewing key\n"
             "\nResult:\n"

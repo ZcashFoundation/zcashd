@@ -104,6 +104,36 @@ static UniValue ValuePoolDesc(
     return rv;
 }
 
+/**
+ * ZIP 237: the NSM value balance after the block at `height`, in the shape of a
+ * `valuePools` entry with the id "nsm", as Zakura reports it (zakura #2648). It is
+ * monitored from the block before NU7, where ZIP 237 sets the initial balance. Like
+ * Zakura, this omits an unknown or negative balance. The NSM value balance is not a value
+ * pool, so it is not part of chainSupply.
+ */
+static std::optional<UniValue> NSMValueBalanceDesc(
+    int height,
+    const std::optional<CAmount> balance,
+    const std::optional<CAmount> delta)
+{
+    if (!balance.has_value() || balance.value() < 0) {
+        return std::nullopt;
+    }
+    const int nu7Height = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight;
+    UniValue rv(UniValue::VOBJ);
+    rv.pushKV("id", "nsm");
+    rv.pushKV("monitored",
+        nu7Height != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+        int64_t(height) + 1 >= nu7Height);
+    rv.pushKV("chainValue", ValueFromAmount(balance.value()));
+    rv.pushKV("chainValueZat", balance.value());
+    if (delta.has_value()) {
+        rv.pushKV("valueDelta", ValueFromAmount(delta.value()));
+        rv.pushKV("valueDeltaZat", delta.value());
+    }
+    return rv;
+}
+
 UniValue blockheaderToJSON(const CBlockIndex* blockindex)
 {
     AssertLockHeld(cs_main);
@@ -281,7 +311,21 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
     valuePools.push_back(ValuePoolDesc("orchard", blockindex->nChainOrchardValue, blockindex->nOrchardValue));
     valuePools.push_back(ValuePoolDesc("ironwood", blockindex->nChainIronwoodValue, blockindex->nIronwoodValue));
     valuePools.push_back(ValuePoolDesc("lockbox", blockindex->nChainLockboxValue, blockindex->nLockboxValue));
+    valuePools.push_back(ValuePoolDesc("fdldf", blockindex->nChainFdldfValue, blockindex->nFdldfValue));
     result.pushKV("valuePools", valuePools);
+    {
+        // The block's change to the NSM value balance; the balance before genesis is 0.
+        const std::optional<CAmount> balance = blockindex->nChainNSMValueBalance;
+        const std::optional<CAmount> before =
+            blockindex->pprev ? blockindex->pprev->nChainNSMValueBalance : std::optional<CAmount>(0);
+        std::optional<CAmount> delta;
+        if (balance.has_value() && before.has_value()) {
+            delta = balance.value() - before.value();
+        }
+        if (auto nsm = NSMValueBalanceDesc(blockindex->nHeight, balance, delta)) {
+            result.pushKV("nsmValueBalance", nsm.value());
+        }
+    }
 
     {
         UniValue trees(UniValue::VOBJ);
@@ -389,11 +433,12 @@ UniValue mempoolToJSON(bool fVerbose = false)
             info.pushKV("descendantsize", e.GetSizeWithDescendants());
             info.pushKV("descendantfees", e.GetModFeesWithDescendants());
             const CTransaction& tx = e.GetTx();
+            // A PQ input depends on its parent as a legacy input does.
             set<string> setDepends;
-            for (const CTxIn& txin : tx.vin)
+            for (const COutPoint& prevout : tx.GetAllPrevouts())
             {
-                if (mempool.exists(txin.prevout.hash))
-                    setDepends.insert(txin.prevout.hash.ToString());
+                if (mempool.exists(prevout.hash))
+                    setDepends.insert(prevout.hash.ToString());
             }
 
             UniValue depends(UniValue::VARR);
@@ -798,6 +843,14 @@ UniValue getblock(const UniValue& params, bool fHelp)
             "          \"valueDeltaZat\": xxxxxx,   (numeric, optional) change to the amount in the pool produced by this block, in " + MINOR_CURRENCY_UNIT + "\n"
             "      }, ...\n"
             "  ],\n"
+            "  \"nsmValueBalance\": {     (object, optional) the ZIP 237 NSM value balance after this block, in the shape of a valuePools entry\n"
+            "      \"id\": \"nsm\",             (string) always \"nsm\"\n"
+            "      \"monitored\": xx,           (boolean) true from the block before NU7 activation\n"
+            "      \"chainValue\": xxxxxx,      (numeric) the balance, in " + CURRENCY_UNIT + "\n"
+            "      \"chainValueZat\": xxxxxx,   (numeric) the balance, in " + MINOR_CURRENCY_UNIT + "\n"
+            "      \"valueDelta\": xxxxxx,      (numeric, optional) change to the balance produced by this block, in " + CURRENCY_UNIT + "\n"
+            "      \"valueDeltaZat\": xxxxxx,   (numeric, optional) change to the balance produced by this block, in " + MINOR_CURRENCY_UNIT + "\n"
+            "  },\n"
             "  \"trees\": {                 (object) information about the note commitment trees\n"
             "      \"sapling\": {             (object, optional)\n"
             "          \"size\": n,             (numeric) the total number of Sapling note commitments as of the end of this block\n"
@@ -918,6 +971,9 @@ UniValue gettxout(const UniValue& params, bool fHelp)
         throw runtime_error(
             "gettxout \"txid\" n ( includemempool )\n"
             "\nReturns details about an unspent transaction output.\n"
+            "\nReturns null for every post-quantum (PQ) output of a v7 transaction, including an unspent one,\n"
+            "so null does not mean that a PQ coin was spent. Read PQ outputs from the \"pqvout\" field of\n"
+            "verbose getrawtransaction, or list unspent PQ coins with getaddressutxos.\n"
             "\nArguments:\n"
             "1. \"txid\"       (string, required) The transaction id\n"
             "2. n              (numeric, required) vout value\n"
@@ -973,6 +1029,11 @@ UniValue gettxout(const UniValue& params, bool fHelp)
             return NullUniValue;
     }
     if (n<0 || (unsigned int)n>=coins.vout.size() || coins.vout[n].IsNull())
+        return NullUniValue;
+    // A PQ coin has no script, so gettxout returns null for it, unspent or not, as Zakura
+    // does (zebra R30). Verbose getrawtransaction lists PQ outputs under "pqvout", and
+    // getaddressutxos lists the unspent ones under -insightexplorer.
+    if (coins.IsPqCoin(n))
         return NullUniValue;
 
     BlockMap::iterator it = mapBlockIndex.find(pcoinsTip->GetBestBlock());
@@ -1116,6 +1177,12 @@ UniValue getblockchaininfo(const UniValue& params, bool fHelp)
             "          \"chainValueZat\": xxxxxx,   (numeric, optional) total amount in the pool, in " + MINOR_CURRENCY_UNIT + "\n"
             "      }, ...\n"
             "  ]\n"
+            "  \"nsmValueBalance\": {     (object, optional) the ZIP 237 NSM value balance after the tip, in the shape of a valuePools entry\n"
+            "      \"id\": \"nsm\",             (string) always \"nsm\"\n"
+            "      \"monitored\": xx,           (boolean) true from the block before NU7 activation\n"
+            "      \"chainValue\": xxxxxx,      (numeric) the balance, in " + CURRENCY_UNIT + "\n"
+            "      \"chainValueZat\": xxxxxx,   (numeric) the balance, in " + MINOR_CURRENCY_UNIT + "\n"
+            "  },\n"
             "  \"nsmValueBalanceZat\": xxxxxx, (numeric, optional) the ZIP 237 NSM value balance after the tip (value removed from circulation and not yet reissued), in " + MINOR_CURRENCY_UNIT + "\n"
             "  \"softforks\": [            (array) status of softforks in progress\n"
             "     {\n"
@@ -1180,9 +1247,13 @@ UniValue getblockchaininfo(const UniValue& params, bool fHelp)
     valuePools.push_back(ValuePoolDesc("orchard", tip->nChainOrchardValue, std::nullopt));
     valuePools.push_back(ValuePoolDesc("ironwood", tip->nChainIronwoodValue, std::nullopt));
     valuePools.push_back(ValuePoolDesc("lockbox", tip->nChainLockboxValue, std::nullopt));
+    valuePools.push_back(ValuePoolDesc("fdldf", tip->nChainFdldfValue, std::nullopt));
     obj.pushKV("valuePools",            valuePools);
     // ZIP 237: value removed from circulation and not yet reissued. It is not a value
     // pool and is not part of chainSupply. As in Zakura, it is omitted if unknown.
+    if (auto nsm = NSMValueBalanceDesc(tip->nHeight, tip->nChainNSMValueBalance, std::nullopt)) {
+        obj.pushKV("nsmValueBalance", nsm.value());
+    }
     if (tip->nChainNSMValueBalance.has_value()) {
         obj.pushKV("nsmValueBalanceZat", tip->nChainNSMValueBalance.value());
     }

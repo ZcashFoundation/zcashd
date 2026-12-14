@@ -60,6 +60,8 @@ static const char DB_ADDRESSUNSPENTINDEX = 'u';
 static const char DB_SPENTINDEX = 'p';
 static const char DB_TIMESTAMPINDEX = 'T';
 static const char DB_BLOCKHASHINDEX = 'h';
+static const char DB_PQ_ADDRESSINDEX = 'q';
+static const char DB_PQ_ADDRESSUNSPENTINDEX = 'U';
 
 CCoinsViewDB::CCoinsViewDB(std::string dbName, size_t nCacheSize, bool fMemory, bool fWipe) : db(GetDataDir() / dbName, nCacheSize, fMemory, fWipe) {
 }
@@ -643,6 +645,82 @@ bool CBlockTreeDB::ReadAddressIndex(
     return true;
 }
 
+bool CBlockTreeDB::UpdatePqAddressUnspentIndex(const std::vector<CPqAddressUnspentDbEntry> &vect)
+{
+    CDBBatch batch(*this);
+    for (const auto& entry : vect) {
+        if (entry.second.IsNull()) {
+            batch.Erase(make_pair(DB_PQ_ADDRESSUNSPENTINDEX, entry.first));
+        } else {
+            batch.Write(make_pair(DB_PQ_ADDRESSUNSPENTINDEX, entry.first), entry.second);
+        }
+    }
+    return WriteBatch(batch);
+}
+
+bool CBlockTreeDB::ReadPqAddressUnspentIndex(const CPqLookupKey& lookupKey, std::vector<CPqAddressUnspentDbEntry> &unspentOutputs)
+{
+    boost::scoped_ptr<CDBIterator> pcursor(NewIterator());
+
+    pcursor->Seek(make_pair(DB_PQ_ADDRESSUNSPENTINDEX, CPqAddressIndexIteratorKey(lookupKey)));
+
+    while (pcursor->Valid()) {
+        boost::this_thread::interruption_point();
+        std::pair<char, CPqAddressUnspentKey> key;
+        if (!(pcursor->GetKey(key) && key.first == DB_PQ_ADDRESSUNSPENTINDEX && key.second.key == lookupKey))
+            break;
+        CAddressUnspentValue nValue;
+        if (!pcursor->GetValue(nValue))
+            return error("failed to get PQ address unspent value");
+        unspentOutputs.push_back(make_pair(key.second, nValue));
+        pcursor->Next();
+    }
+    return true;
+}
+
+bool CBlockTreeDB::WritePqAddressIndex(const std::vector<CPqAddressIndexDbEntry> &vect) {
+    CDBBatch batch(*this);
+    for (const auto& entry : vect)
+        batch.Write(make_pair(DB_PQ_ADDRESSINDEX, entry.first), entry.second);
+    return WriteBatch(batch);
+}
+
+bool CBlockTreeDB::ErasePqAddressIndex(const std::vector<CPqAddressIndexDbEntry> &vect) {
+    CDBBatch batch(*this);
+    for (const auto& entry : vect)
+        batch.Erase(make_pair(DB_PQ_ADDRESSINDEX, entry.first));
+    return WriteBatch(batch);
+}
+
+bool CBlockTreeDB::ReadPqAddressIndex(
+        const CPqLookupKey& lookupKey,
+        std::vector<CPqAddressIndexDbEntry> &addressIndex,
+        int start, int end)
+{
+    boost::scoped_ptr<CDBIterator> pcursor(NewIterator());
+
+    if (start > 0 && end > 0) {
+        pcursor->Seek(make_pair(DB_PQ_ADDRESSINDEX, CPqAddressIndexIteratorHeightKey(lookupKey, start)));
+    } else {
+        pcursor->Seek(make_pair(DB_PQ_ADDRESSINDEX, CPqAddressIndexIteratorKey(lookupKey)));
+    }
+
+    while (pcursor->Valid()) {
+        boost::this_thread::interruption_point();
+        std::pair<char, CPqAddressIndexKey> key;
+        if (!(pcursor->GetKey(key) && key.first == DB_PQ_ADDRESSINDEX && key.second.key == lookupKey))
+            break;
+        if (end > 0 && key.second.blockHeight > end)
+            break;
+        CAmount nValue;
+        if (!pcursor->GetValue(nValue))
+            return error("failed to get PQ address index value");
+        addressIndex.push_back(make_pair(key.second, nValue));
+        pcursor->Next();
+    }
+    return true;
+}
+
 bool CBlockTreeDB::ReadSpentIndex(CSpentIndexKey &key, CSpentIndexValue &value) const {
     return Read(make_pair(DB_SPENTINDEX, key), value);
 }
@@ -758,6 +836,7 @@ bool CBlockTreeDB::LoadBlockIndexGuts(
                 pindexNew->nChainSupplyDelta = diskindex.nChainSupplyDelta;
                 pindexNew->nTransparentValue = diskindex.nTransparentValue;
                 pindexNew->nLockboxValue = diskindex.nLockboxValue;
+                pindexNew->nFdldfValue = diskindex.nFdldfValue;
                 pindexNew->nSproutValue   = diskindex.nSproutValue;
                 pindexNew->nSaplingValue  = diskindex.nSaplingValue;
                 pindexNew->nOrchardValue  = diskindex.nOrchardValue;

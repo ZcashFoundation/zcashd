@@ -106,11 +106,11 @@ template<> void AppendRandomLeaf(OrchardMerkleFrontier &tree) {
         .GetChangeAddress();
     uint256 orchardAnchor;
     uint256 dataToBeSigned;
-    // TODO: Create bundle.
-    // Any bundle version works here (only the tree root matters); the historical
-    // insecure version keeps this off the heavyweight NU6.2/NU6.3 proving keys.
+    // Common proves Orchard only with the NU6.3 circuit (zakura-core/common #553), and a
+    // V3 Orchard bundle refuses outputs to other addresses. Only the tree root matters
+    // here, so this appends the commitment of an Ironwood output.
     auto builder = orchard::Builder(
-        false, {orchard::OrchardValuePool::Orchard, orchard::ProtocolVersion::InsecureV1}, orchardAnchor);
+        false, {orchard::OrchardValuePool::Ironwood, orchard::ProtocolVersion::V3}, orchardAnchor);
     builder.AddOutput(std::nullopt, to, 0, std::nullopt);
     auto bundle = builder.Build().value().ProveAndSign({}, dataToBeSigned).value();
     tree.AppendBundle(bundle);

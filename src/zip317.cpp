@@ -14,6 +14,16 @@ CAmount CalculateConventionalFee(size_t logicalActionCount) {
     return MARGINAL_FEE * std::max(GRACE_ACTIONS, logicalActionCount);
 }
 
+CAmount CalculateMempoolConventionalFee(size_t logicalActionCount) {
+    return MEMPOOL_MARGINAL_FEE * std::max(GRACE_ACTIONS, logicalActionCount);
+}
+
+size_t CalculateMempoolUnpaidActionCount(size_t logicalActionCount, CAmount fee) {
+    return std::max(
+        int64_t {0},
+        (int64_t) std::max(GRACE_ACTIONS, logicalActionCount) - (fee / MEMPOOL_MARGINAL_FEE));
+}
+
 template<typename T>
 static size_t GetTxIOFieldSize(const std::vector<T>& txIOs) {
     auto size = GetSerializeSize(txIOs, SER_NETWORK, PROTOCOL_VERSION);
@@ -27,11 +37,18 @@ size_t CalculateLogicalActionCount(
         unsigned int joinSplitCount,
         unsigned int saplingSpendCount,
         unsigned int saplingOutputCount,
-        unsigned int orchardActionCount) {
-    const size_t tx_in_total_size = GetTxIOFieldSize(vin);
-    const size_t tx_out_total_size = GetTxIOFieldSize(vout);
+        unsigned int orchardActionCount,
+        const std::vector<size_t>& pqInputScriptSizes,
+        size_t pqOutputCount,
+        size_t legacySighashSize,
+        size_t inputBytesPerAction) {
+    size_t tx_in_total_size = GetTxIOFieldSize(vin) + legacySighashSize * vin.size();
+    for (size_t scriptSize : pqInputScriptSizes) {
+        tx_in_total_size += PQ_INPUT_FIXED_SIZE + GetSizeOfCompactSize(scriptSize) + scriptSize;
+    }
+    const size_t tx_out_total_size = GetTxIOFieldSize(vout) + PQ_OUTPUT_SIZE * pqOutputCount;
 
-    return std::max(ceil_div(tx_in_total_size, P2PKH_STANDARD_INPUT_SIZE),
+    return std::max(ceil_div(tx_in_total_size, inputBytesPerAction),
                     ceil_div(tx_out_total_size, P2PKH_STANDARD_OUTPUT_SIZE)) +
            2 * joinSplitCount +
            std::max(saplingSpendCount, saplingOutputCount) +

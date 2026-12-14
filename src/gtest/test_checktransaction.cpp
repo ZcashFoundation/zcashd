@@ -6,7 +6,9 @@
 #include "consensus/validation.h"
 #include "consensus/upgrades.h"
 #include "transaction_builder.h"
+#include "core_io.h"
 #include "gtest/utils.h"
+#include "gtest/data/tx-orchard-pre-nu6.3.h"
 #include "test/test_util.h"
 #include "util/test.h"
 #include "zcash/JoinSplit.hpp"
@@ -1378,28 +1380,11 @@ TEST(ChecktransactionTests, InvalidOrchardShieldedCoinbase) {
     LoadProofParameters();
     RegtestActivateCanopy();
 
-    CMutableTransaction mtx;
-    mtx.fOverwintered = true;
-    mtx.nVersionGroupId = ZIP225_VERSION_GROUP_ID;
-    mtx.nVersion = ZIP225_TX_VERSION;
-    mtx.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU5].nBranchId;
-
-    // Make it an invalid shielded coinbase, by creating an all-dummy Orchard bundle.
-    RawHDSeed seed(32, 0);
-    auto to = libzcash::OrchardSpendingKey::ForAccount(seed, 133, 0)
-        .ToFullViewingKey()
-        .GetChangeAddress();
-    mtx.vin.resize(1);
-    mtx.vin[0].prevout.SetNull();
-    // NU5-era test: the historical insecure revision is the one in force here.
-    auto builder = orchard::Builder(
-        true, {orchard::OrchardValuePool::Orchard, orchard::ProtocolVersion::InsecureV1}, uint256());
-    builder.AddOutput(std::nullopt, to, 0, std::nullopt);
-    mtx.orchardBundle = builder
-        .Build().value()
-        .ProveAndSign({}, uint256()).value();
-
-    CTransaction tx(mtx);
+    // An invalid NU5 shielded coinbase: its Orchard bundle holds only dummy actions. The
+    // transaction is a stored fixture, because Common proves Orchard only with the NU6.3
+    // circuit (zakura-core/common #553).
+    CTransaction tx;
+    ASSERT_NO_THROW(DecodeHexTx(tx, txdataOrchardDummyCoinbaseNU5));
     EXPECT_TRUE(tx.IsCoinBase());
 
     // Before NU5, v5 transactions are rejected.
@@ -1421,43 +1406,11 @@ TEST(ChecktransactionTests, NU5AcceptsOrchardShieldedCoinbase) {
     RegtestActivateNU5();
     auto chainparams = Params();
 
-    uint256 orchardAnchor;
-    // NU5-era test: the historical insecure revision is the one in force here.
-    auto builder = orchard::Builder(
-        true, {orchard::OrchardValuePool::Orchard, orchard::ProtocolVersion::InsecureV1}, orchardAnchor);
-
-    // Shielded coinbase outputs must be recoverable with an all-zeroes ovk.
-    RawHDSeed rawSeed(32, 0);
-    GetRandBytes(rawSeed.data(), 32);
-    auto to = libzcash::OrchardSpendingKey::ForAccount(HDSeed(rawSeed), Params().BIP44CoinType(), 0)
-        .ToFullViewingKey()
-        .ToIncomingViewingKey()
-        .Address(0);
-    uint256 ovk;
-    builder.AddOutput(ovk, to, CAmount(123456), std::nullopt);
-
-    // orchard::Builder pads to two Actions, but does so using a "no OVK" policy for
-    // dummy outputs, which violates coinbase rules requiring all shielded outputs to
-    // be recoverable. We manually add a dummy output to sidestep this issue.
-    // TODO: If/when we have funding streams going to Orchard recipients, this dummy
-    // output can be removed.
-    builder.AddOutput(ovk, to, 0, std::nullopt);
-
-    auto bundle = builder
-        .Build().value()
-        .ProveAndSign({}, uint256()).value();
-
-    CMutableTransaction mtx;
-    mtx.fOverwintered = true;
-    mtx.nVersionGroupId = ZIP225_VERSION_GROUP_ID;
-    mtx.nVersion = ZIP225_TX_VERSION;
-    mtx.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU5].nBranchId;
-
-    mtx.vin.resize(1);
-    mtx.vin[0].prevout.SetNull();
-    mtx.orchardBundle = bundle;
-
-    CTransaction tx(mtx);
+    // An NU5 coinbase with two Orchard outputs that an all-zeroes ovk recovers. The
+    // transaction is a stored fixture, because Common proves Orchard only with the NU6.3
+    // circuit (zakura-core/common #553).
+    CTransaction tx;
+    ASSERT_NO_THROW(DecodeHexTx(tx, txdataOrchardCoinbaseNU5));
     EXPECT_TRUE(tx.IsCoinBase());
 
     // Write the transaction bytes out so we can modify them to test failure cases.
@@ -1568,44 +1521,11 @@ TEST(ChecktransactionTests, NU5EnforcesOrchardRulesOnShieldedCoinbase) {
     RegtestActivateNU5();
     auto chainparams = Params();
 
-    uint256 orchardAnchor;
-    // NU5-era test: the historical insecure revision is the one in force here.
-    auto builder = orchard::Builder(
-        true, {orchard::OrchardValuePool::Orchard, orchard::ProtocolVersion::InsecureV1}, orchardAnchor);
-
-    // Shielded coinbase outputs must be recoverable with an all-zeroes ovk.
-    RawHDSeed rawSeed(32, 0);
-    GetRandBytes(rawSeed.data(), 32);
-    auto to = libzcash::OrchardSpendingKey::ForAccount(HDSeed(rawSeed), Params().BIP44CoinType(), 0)
-        .ToFullViewingKey()
-        .ToIncomingViewingKey()
-        .Address(0);
-    uint256 ovk;
-    builder.AddOutput(ovk, to, CAmount(1000), std::nullopt);
-
-    // orchard::Builder pads to two Actions, but does so using a "no OVK" policy for
-    // dummy outputs, which violates coinbase rules requiring all shielded outputs to
-    // be recoverable. We manually add a dummy output to sidestep this issue.
-    // TODO: If/when we have funding streams going to Orchard recipients, this dummy
-    // output can be removed.
-    builder.AddOutput(ovk, to, 0, std::nullopt);
-
-    auto bundle = builder
-        .Build().value()
-        .ProveAndSign({}, uint256()).value();
-
-    CMutableTransaction mtx;
-    mtx.fOverwintered = true;
-    mtx.nVersionGroupId = ZIP225_VERSION_GROUP_ID;
-    mtx.nVersion = ZIP225_TX_VERSION;
-    mtx.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU5].nBranchId;
-
-    mtx.vin.resize(1);
-    mtx.vin[0].prevout.SetNull();
-    mtx.vin[0].scriptSig << 123;
-    mtx.orchardBundle = bundle;
-
-    CTransaction tx(mtx);
+    // An NU5 coinbase with a one-push scriptSig and two Orchard outputs that an
+    // all-zeroes ovk recovers. The transaction is a stored fixture, because Common proves
+    // Orchard only with the NU6.3 circuit (zakura-core/common #553).
+    CTransaction tx;
+    ASSERT_NO_THROW(DecodeHexTx(tx, txdataOrchardCoinbaseWithScriptSigNU5));
     EXPECT_TRUE(tx.IsCoinBase());
 
     // Write the transaction bytes out so we can modify them to test failure cases.
@@ -1681,8 +1601,8 @@ TEST(ChecktransactionTests, V6TxRejectedBeforeNU6_3) {
 
     CMutableTransaction mtx;
     mtx.fOverwintered = true;
-    mtx.nVersionGroupId = ZIP248_VERSION_GROUP_ID;
-    mtx.nVersion = ZIP248_TX_VERSION;
+    mtx.nVersionGroupId = V6_VERSION_GROUP_ID;
+    mtx.nVersion = V6_TX_VERSION;
     mtx.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU6_3].nBranchId;
 
     CTransaction tx(mtx);
@@ -1703,8 +1623,8 @@ TEST(ChecktransactionTests, V6TxAcceptedAtNU6_3) {
 
     CMutableTransaction mtx;
     mtx.fOverwintered = true;
-    mtx.nVersionGroupId = ZIP248_VERSION_GROUP_ID;
-    mtx.nVersion = ZIP248_TX_VERSION;
+    mtx.nVersionGroupId = V6_VERSION_GROUP_ID;
+    mtx.nVersion = V6_TX_VERSION;
     mtx.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU6_3].nBranchId;
 
     CTransaction tx(mtx);

@@ -10,6 +10,8 @@
 use crate::{
     builder_ffi::shielded_signature_digest,
     bundlecache::init as bundlecache_init,
+    ffi_guard::{test_only_arm_panic, test_only_disarm_panic, test_only_panic_in_guard},
+    insight_ffi::{encode_pq_lookup, parse_pq_lookup},
     merkle_frontier::{new_orchard, orchard_empty_root, parse_orchard, Orchard, OrchardWallet},
     note_encryption::{
         try_sapling_note_decryption, try_sapling_output_recovery, DecryptedSaplingOutput,
@@ -33,10 +35,21 @@ use crate::{
         from_size_computer, CppStream,
     },
     test_harness_ffi::{
-        test_only_invalid_sapling_bundle, test_only_replace_sapling_nullifier,
-        test_only_replace_sapling_output_parts,
+        test_only_invalid_sapling_bundle, test_only_kat_public_key, test_only_kat_sign,
+        test_only_replace_sapling_nullifier, test_only_replace_sapling_output_parts,
+        test_only_v7_builder, test_only_v7_mutate, test_only_v7_pq_commitment,
+        test_only_v7_pq_commitment_to, test_only_v7_pq_public_key, test_only_v7_pq_seed,
+        test_only_v7_pq_sign, test_only_v7_pq_signing_context, test_only_v7_pq_verify,
+        test_only_v7_set_script_sig, test_only_wallet_pq_sign, V7TestBuilder,
     },
+    v7_ffi::{
+        test_only_v7_signature_digests, v7_parse, v7_pq_sigops, v7_precompute, Precomputed, Tx,
+    },
+    wallet_pq_keys::{derive_pq_key, pq_single_key_commitment},
     wallet_scanner::{init_batch_scanner, BatchResult, BatchScanner},
+    wallet_v7_builder::{
+        build_v7_wallet_tx, new_v7_wallet_builder, pq_single_key_script_size, V7Builder,
+    },
 };
 
 #[allow(clippy::needless_lifetimes)]
@@ -84,6 +97,7 @@ pub(crate) mod ffi {
             nu6_2: i32,
             nu6_3: i32,
             nu7: i32,
+            nu8: i32,
         ) -> Result<Box<Network>>;
         fn branch_id(network: &Network, height: u32) -> u32;
     }
@@ -187,7 +201,7 @@ pub(crate) mod ffi {
         fn finish_bundle_assembly(
             assembler: Box<SaplingBundleAssembler>,
             binding_sig: [u8; 64],
-        ) -> Box<SaplingBundle>;
+        ) -> Result<Box<SaplingBundle>>;
 
         #[cxx_name = "Builder"]
         type SaplingBuilder;
@@ -264,8 +278,13 @@ pub(crate) mod ffi {
             self: &mut SaplingBatchValidator,
             bundle: Box<SaplingBundle>,
             sighash: [u8; 32],
-        ) -> bool;
-        fn validate(self: &mut SaplingBatchValidator) -> bool;
+        ) -> Result<bool>;
+        fn validate(self: &mut SaplingBatchValidator) -> Result<bool>;
+        fn check_bundle_digests(
+            self: &mut SaplingBatchValidator,
+            bundle: Box<SaplingBundle>,
+            precomputed: &Precomputed,
+        ) -> Result<bool>;
     }
 
     unsafe extern "C++" {
@@ -310,8 +329,8 @@ pub(crate) mod ffi {
         fn anchor(self: &Bundle) -> [u8; 32];
         fn proof(self: &Bundle) -> Vec<u8>;
         fn binding_sig(self: &Bundle) -> [u8; 64];
-        fn validate_action_encodings(self: &Bundle) -> bool;
-        fn coinbase_outputs_are_valid(self: &Bundle) -> bool;
+        fn validate_action_encodings(self: &Bundle) -> Result<bool>;
+        fn coinbase_outputs_are_valid(self: &Bundle) -> Result<bool>;
     }
 
     #[namespace = "orchard"]
@@ -406,9 +425,347 @@ pub(crate) mod ffi {
         fn orchard_batch_validation_init(
             cache_store: bool,
             circuit_version: OrchardCircuitVersion,
-        ) -> Box<OrchardBatchValidator>;
-        fn add_bundle(self: &mut OrchardBatchValidator, bundle: Box<Bundle>, sighash: [u8; 32]);
-        fn validate(self: &mut OrchardBatchValidator) -> bool;
+        ) -> Result<Box<OrchardBatchValidator>>;
+        fn add_bundle(
+            self: &mut OrchardBatchValidator,
+            bundle: Box<Bundle>,
+            sighash: [u8; 32],
+        ) -> Result<()>;
+        fn validate(self: &mut OrchardBatchValidator) -> Result<bool>;
+        fn add_bundle_digests(
+            self: &mut OrchardBatchValidator,
+            bundle: Box<Bundle>,
+            precomputed: &Precomputed,
+            pool: ValuePool,
+        ) -> Result<()>;
+    }
+
+    /// A post-quantum input of a v7 transaction's transparent bundle (ZIP 248 bundle
+    /// type 0): the PQ output it spends and its sequence number. Its `scriptSig` stays in
+    /// the Rust transaction, which verifies it; `script_size` is the script's length in
+    /// bytes, which mempool policy and ZIP 317 read.
+    #[namespace = "v7"]
+    struct PqInput {
+        prevout_hash: [u8; 32],
+        prevout_n: u32,
+        sequence: u32,
+        script_size: u32,
+    }
+
+    /// A post-quantum output of a v7 transaction's transparent bundle. `script` holds the
+    /// 34 raw bytes `format || scheme || commitment` that a PQ coin stores.
+    #[namespace = "v7"]
+    struct PqOutput {
+        value: i64,
+        script: [u8; 34],
+    }
+
+    /// One `mLockboxDeposits` entry of a v7 coinbase bundle.
+    #[namespace = "v7"]
+    struct LockboxDeposit {
+        lockbox_id: u32,
+        value: i64,
+    }
+
+    /// The rule of Common's `check_v7_transaction_rules` that a v7 transaction breaks, as
+    /// `Tx::check_rules` returns it. `Valid` means that every rule holds. Each other value
+    /// names one `TransactionRuleError` variant, and `Other` stands for a variant that a
+    /// later Common adds. C++ maps each value to a reject reason (`src/main.cpp`).
+    #[namespace = "v7"]
+    #[repr(u32)]
+    enum RuleCode {
+        Valid = 0,
+        CoinbaseFeeNegative = 1,
+        FeePositive = 2,
+        CoinbaseDeltaMismatch = 3,
+        UnassignedLockbox = 4,
+        CoinbaseExpiryMismatch = 5,
+        CoinbaseOrchardActions = 6,
+        CoinbaseSaplingOutputs = 7,
+        NoSpendsOrOutputs = 8,
+        OrchardBalanceNegative = 9,
+        SaplingBalanceNegative = 10,
+        NsmDeltaPositive = 11,
+        TooManyInputs = 12,
+        PqInputScriptTooLarge = 13,
+        NullPrevout = 14,
+        DuplicatePrevout = 15,
+        TransparentOutputTotalTooLarge = 16,
+        TransparentDeltaMismatch = 17,
+        NoInputs = 18,
+        NoOutputs = 19,
+        Unbalanced = 20,
+        Other = 21,
+    }
+
+    /// The fields of a v7 transaction that C++ copies into `V7Data`, beyond the legacy
+    /// inputs and outputs that it copies into `vin` and `vout`.
+    ///
+    /// Each `*_delta` field is the `mValuePoolDeltas` entry of its bundle, or 0 for an
+    /// absent entry. `block_height`, `block_subsidy` and `lockbox_deposits` come from the
+    /// coinbase bundle, and are zero and empty when `is_coinbase` is false.
+    #[namespace = "v7"]
+    struct V7Shape {
+        consensus_branch_id: u32,
+        lock_time: u32,
+        expiry_height: u32,
+        is_coinbase: bool,
+        pq_inputs: Vec<PqInput>,
+        pq_outputs: Vec<PqOutput>,
+        transparent_delta: i64,
+        coinbase_delta: i64,
+        sapling_delta: i64,
+        orchard_delta: i64,
+        ironwood_delta: i64,
+        fee_delta: i64,
+        nsm_delta: i64,
+        block_height: u32,
+        block_subsidy: i64,
+        lockbox_deposits: Vec<LockboxDeposit>,
+    }
+
+    /// One `mValuePoolDeltas` entry of a v7 transaction: a bundle's nonzero change to the
+    /// transparent transaction value pool.
+    #[namespace = "v7"]
+    struct ValuePoolDeltaEntry {
+        bundle_type: u32,
+        bundle_variant: u32,
+        value: i64,
+    }
+
+    /// One signal of a miner's poll response in a v7 coinbase bundle.
+    #[namespace = "v7"]
+    struct MinerSignal {
+        signal_code: u8,
+        level_of_support: u8,
+    }
+
+    /// The `scriptSig` of one PQ input.
+    #[namespace = "v7"]
+    struct PqInputScript {
+        script: Vec<u8>,
+    }
+
+    /// The fields of a v7 transaction that the verbose transaction RPCs show beyond
+    /// `V7Shape`, as Zakura shows them (zakura #2921, #2814, #2910).
+    ///
+    /// `pq_input_scripts` and `pq_output_parameter_sets` follow the order of
+    /// `V7Shape::pq_inputs` and `V7Shape::pq_outputs`. `value_pool_deltas` holds the
+    /// `mValuePoolDeltas` entries in encoding order. The coinbase fields are empty for a
+    /// transaction that is not a coinbase, and `poll_digest` is zero without a poll.
+    #[namespace = "v7"]
+    struct V7RpcFields {
+        pq_input_scripts: Vec<PqInputScript>,
+        pq_output_parameter_sets: Vec<String>,
+        value_pool_deltas: Vec<ValuePoolDeltaEntry>,
+        coinbase_data: Vec<u8>,
+        has_miner_poll: bool,
+        poll_digest: [u8; 16],
+        miner_signals: Vec<MinerSignal>,
+    }
+
+    // The v7 transaction surface, implemented in `v7_ffi.rs`. Each function is a stub
+    // that returns an error until its owning lane fills it in.
+    #[namespace = "v7"]
+    extern "Rust" {
+        type Tx;
+        type Precomputed;
+
+        #[cxx_name = "parse"]
+        fn v7_parse(header: u32, stream: &mut CppStream<'_>) -> Result<Box<Tx>>;
+        fn write(self: &Tx, stream: &mut CppStream<'_>) -> Result<()>;
+        fn box_clone(self: &Tx) -> Result<Box<Tx>>;
+        fn recursive_dynamic_usage(self: &Tx) -> usize;
+        fn shape(self: &Tx) -> Result<V7Shape>;
+        fn rpc_fields(self: &Tx) -> Result<V7RpcFields>;
+        fn legacy_transparent(self: &Tx) -> Result<Vec<u8>>;
+        fn sapling_bundle(self: &Tx) -> Result<Box<SaplingBundle>>;
+        fn orchard_bundle(self: &Tx) -> Result<Box<Bundle>>;
+        fn ironwood_bundle(self: &Tx) -> Result<Box<Bundle>>;
+        /// Returns a `RuleCode` value.
+        fn check_rules(self: &Tx) -> Result<u32>;
+
+        #[cxx_name = "precompute"]
+        fn v7_precompute(tx: &Tx, legacy_spent: &[u8], pq_spent: &[u8])
+            -> Result<Box<Precomputed>>;
+        fn verify_legacy_input(
+            self: &Precomputed,
+            index: u32,
+            script_sig: &[u8],
+            script_pubkey: &[u8],
+            lock_time: u32,
+            is_final: bool,
+        ) -> Result<u32>;
+        fn verify_pq_input(self: &Precomputed, index: u32) -> Result<u32>;
+        #[cxx_name = "pq_sigops"]
+        fn v7_pq_sigops(tx: &Tx, pq_spent: &[u8]) -> Result<u32>;
+    }
+
+    /// One signature digest of a v7 transaction, with a label that names the signature
+    /// (`v7_ffi.rs`, `test_only_v7_signature_digests`). Test-only.
+    #[namespace = "v7_test"]
+    struct V7TestDigest {
+        label: String,
+        digest: [u8; 32],
+    }
+
+    /// The 34-byte lookup key of a PQ address, `format || scheme || commitment`, which is
+    /// the script of the PQ coins it names (`insight_ffi.rs`, nu8-338).
+    #[namespace = "insight"]
+    struct PqLookupKey {
+        is_pq_address: bool,
+        has_lock: bool,
+        key: [u8; 34],
+    }
+
+    #[namespace = "insight"]
+    extern "Rust" {
+        fn parse_pq_lookup(network: &str, s: &str) -> Result<PqLookupKey>;
+        fn encode_pq_lookup(network: &str, key: &[u8; 34]) -> Result<String>;
+    }
+
+    // Test-only v7 transaction builder (`test_harness_ffi.rs`).
+    #[namespace = "v7_test"]
+    extern "Rust" {
+        type V7TestBuilder;
+
+        #[cxx_name = "signature_digests"]
+        fn test_only_v7_signature_digests(precomputed: &Precomputed) -> Result<Vec<V7TestDigest>>;
+
+        #[cxx_name = "new_builder"]
+        fn test_only_v7_builder() -> Box<V7TestBuilder>;
+        #[cxx_name = "pq_commitment"]
+        fn test_only_v7_pq_commitment(index: u32) -> [u8; 32];
+        #[cxx_name = "mutate"]
+        fn test_only_v7_mutate(tx: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>>;
+        #[cxx_name = "set_script_sig"]
+        fn test_only_v7_set_script_sig(
+            tx: &[u8],
+            pq: bool,
+            index: u32,
+            script_sig: &[u8],
+        ) -> Result<Vec<u8>>;
+
+        #[cxx_name = "kat_public_key"]
+        fn test_only_kat_public_key() -> Vec<u8>;
+        #[cxx_name = "kat_sign"]
+        fn test_only_kat_sign(message: &[u8], context: &[u8]) -> Result<Vec<u8>>;
+        // Bonsai test keys and PQ scripts.
+        #[cxx_name = "pq_seed"]
+        fn test_only_v7_pq_seed(index: u32) -> [u8; 60];
+        #[cxx_name = "pq_public_key"]
+        fn test_only_v7_pq_public_key(seed: &[u8], custody: bool) -> Result<[u8; 40]>;
+        #[cxx_name = "pq_sign"]
+        fn test_only_v7_pq_sign(
+            seed: &[u8],
+            custody: bool,
+            message: &[u8],
+            context: &[u8],
+        ) -> Result<Vec<u8>>;
+        #[cxx_name = "pq_verify"]
+        fn test_only_v7_pq_verify(
+            public_key: &[u8],
+            message: &[u8],
+            context: &[u8],
+            signature: &[u8],
+        ) -> bool;
+        #[cxx_name = "pq_signing_context"]
+        fn test_only_v7_pq_signing_context() -> Vec<u8>;
+        #[cxx_name = "pq_commitment_to"]
+        fn test_only_v7_pq_commitment_to(body: &[u8]) -> [u8; 32];
+        #[cxx_name = "wallet_pq_sign"]
+        fn test_only_wallet_pq_sign(
+            network: &str,
+            seed: &[u8],
+            account: u32,
+            index: u32,
+            mode: u8,
+            message: &[u8],
+        ) -> Result<Vec<u8>>;
+
+        fn set_header(self: &mut V7TestBuilder, consensus_branch_id: u32, expiry_height: u32);
+        fn set_lock_time(self: &mut V7TestBuilder, lock_time: u32);
+        fn add_legacy_input(
+            self: &mut V7TestBuilder,
+            prevout_hash: [u8; 32],
+            prevout_n: u32,
+            script_sig: &[u8],
+            sequence: u32,
+            coin_value: u64,
+        );
+        fn add_legacy_output(self: &mut V7TestBuilder, value: u64, script_pubkey: &[u8]);
+        fn add_pq_input(
+            self: &mut V7TestBuilder,
+            prevout_hash: [u8; 32],
+            prevout_n: u32,
+            script_sig: &[u8],
+            sequence: u32,
+            coin_value: u64,
+        );
+        fn add_pq_output(self: &mut V7TestBuilder, value: u64, commitment: [u8; 32]);
+        fn set_fee(self: &mut V7TestBuilder, fee: u64);
+        fn set_zip233_amount(self: &mut V7TestBuilder, amount: u64);
+        fn set_sapling(self: &mut V7TestBuilder, spends: usize, outputs: usize, value_balance: i64);
+        fn set_orchard(self: &mut V7TestBuilder, actions: usize, value_balance: i64);
+        fn set_ironwood(self: &mut V7TestBuilder, actions: usize, value_balance: i64);
+        fn set_ironwood_outputs(self: &mut V7TestBuilder, values: &[u64], recoverable: bool);
+        fn set_signed_sapling_outputs(
+            self: &mut V7TestBuilder,
+            outputs: usize,
+            value: u64,
+            legacy_spent: &[u8],
+            pq_spent: &[u8],
+        );
+        fn set_signed_sapling(
+            self: &mut V7TestBuilder,
+            spends: usize,
+            spend_value: u64,
+            outputs: usize,
+            output_value: u64,
+            legacy_spent: &[u8],
+            pq_spent: &[u8],
+        );
+        fn set_signed_orchard(
+            self: &mut V7TestBuilder,
+            outputs: usize,
+            value: u64,
+            legacy_spent: &[u8],
+            pq_spent: &[u8],
+        );
+        fn set_signed_ironwood(
+            self: &mut V7TestBuilder,
+            outputs: usize,
+            value: u64,
+            legacy_spent: &[u8],
+            pq_spent: &[u8],
+        );
+        fn set_bundle_flags(self: &mut V7TestBuilder, bundle_type: u32, flags: u8);
+        fn set_coinbase(
+            self: &mut V7TestBuilder,
+            block_height: u32,
+            block_subsidy: u64,
+            deposit_ids: &[u32],
+            deposit_values: &[u64],
+            fees: u64,
+            coinbase_data: &[u8],
+        );
+        fn set_miner_poll(
+            self: &mut V7TestBuilder,
+            poll_digest: [u8; 16],
+            signal_codes: &[u8],
+            levels_of_support: &[u8],
+        );
+        fn set_delta(self: &mut V7TestBuilder, bundle_type: u32, value: i64);
+        fn copy_shielded_bundles(self: &mut V7TestBuilder, tx: &[u8]) -> Result<()>;
+        fn build(self: &V7TestBuilder) -> Result<Vec<u8>>;
+    }
+
+    // Test-only hooks for the bridge panic guard (decision D-16).
+    #[namespace = "ffi_guard"]
+    extern "Rust" {
+        fn test_only_arm_panic(entry: &str);
+        fn test_only_disarm_panic();
+        fn test_only_panic_in_guard() -> Result<()>;
     }
 
     #[namespace = "merkle_frontier"]
@@ -438,6 +795,7 @@ pub(crate) mod ffi {
     unsafe extern "C++" {
         include!("rust/builder.h");
         type OrchardUnauthorizedBundlePtr;
+        type OrchardSpendInfoPtr;
     }
     #[namespace = "builder"]
     extern "Rust" {
@@ -512,5 +870,122 @@ pub(crate) mod ffi {
         ) -> Box<BatchResult>;
 
         fn get_sapling(self: &BatchResult) -> Vec<SaplingDecryptionResult>;
+    }
+
+    // The wallet's v7 builder over Common's `Builder` (`wallet_v7_builder.rs`, wd-9).
+    #[namespace = "wallet_v7"]
+    extern "Rust" {
+        #[cxx_name = "Builder"]
+        type V7Builder;
+
+        /// Starts a v7 transaction for the block at `target_height` with `expiry_height`.
+        /// An empty anchor leaves out that pool.
+        #[cxx_name = "new_builder"]
+        fn new_v7_wallet_builder(
+            network: &Network,
+            target_height: u32,
+            expiry_height: u32,
+            sapling_anchor: &[u8],
+            ironwood_anchor: &[u8],
+        ) -> Result<Box<V7Builder>>;
+        /// The single-key `scriptSig` length in bytes for `scheme` (7,858 bytes for Bonsai).
+        fn pq_single_key_script_size(scheme: u8) -> Result<u64>;
+        fn add_legacy_input(
+            self: &mut V7Builder,
+            secret_key: &[u8],
+            txid: [u8; 32],
+            index: u32,
+            value: u64,
+            script_pubkey: &[u8],
+        ) -> Result<()>;
+        #[allow(clippy::too_many_arguments)]
+        fn add_pq_input(
+            self: &mut V7Builder,
+            network: &str,
+            seed: &[u8],
+            account: u32,
+            index: u32,
+            mode: u8,
+            txid: [u8; 32],
+            n: u32,
+            value: u64,
+            scheme: u8,
+            commitment: [u8; 32],
+        ) -> Result<()>;
+        fn add_sapling_spend(
+            self: &mut V7Builder,
+            extsk: &[u8],
+            recipient: [u8; 43],
+            value: u64,
+            rcm: [u8; 32],
+            merkle_path: [u8; 1065],
+        ) -> Result<()>;
+        unsafe fn add_ironwood_spend(
+            self: &mut V7Builder,
+            spend_info: *mut OrchardSpendInfoPtr,
+            spending_key: &[u8],
+        ) -> Result<()>;
+        fn add_legacy_output(
+            self: &mut V7Builder,
+            kind: u8,
+            hash: [u8; 20],
+            value: u64,
+        ) -> Result<()>;
+        fn add_pq_output(
+            self: &mut V7Builder,
+            scheme: u8,
+            commitment: [u8; 32],
+            value: u64,
+        ) -> Result<()>;
+        fn add_sapling_output(
+            self: &mut V7Builder,
+            ovk: [u8; 32],
+            to: [u8; 43],
+            value: u64,
+            memo: [u8; 512],
+        ) -> Result<()>;
+        fn add_ironwood_output(
+            self: &mut V7Builder,
+            ovk: [u8; 32],
+            to: [u8; 43],
+            value: u64,
+            memo: [u8; 512],
+        ) -> Result<()>;
+        /// Builds, signs and encodes the transaction. An empty `rng_seed` uses system
+        /// randomness; 32 bytes make the build deterministic.
+        #[cxx_name = "build"]
+        fn build_v7_wallet_tx(
+            builder: Box<V7Builder>,
+            fee: u64,
+            rng_seed: &[u8],
+        ) -> Result<Vec<u8>>;
+    }
+
+    /// A ZIP 333 post-quantum key: its Bonsai public key and its single-key body. The
+    /// secrets stay in Rust.
+    #[namespace = "wallet_pq"]
+    struct PqDerivedKey {
+        public_key: [u8; 40],
+        body: Vec<u8>,
+    }
+
+    #[namespace = "wallet_pq"]
+    extern "Rust" {
+        /// Derives the ZIP 333 key at `333' / coin_type' / account' / scope' /
+        /// index'[1, mode]`. `network` is "main", "test" or "regtest". Refuses Mainnet,
+        /// scope 1, an index or account at or above 2^31, a mode other than 0 or 1, and a
+        /// seed outside 32 to 252 bytes.
+        fn derive_pq_key(
+            network: &str,
+            seed: &[u8],
+            account: u32,
+            scope: u32,
+            index: u32,
+            mode: u8,
+        ) -> Result<PqDerivedKey>;
+
+        /// Returns the commitment of `body` if it is the single-key body of `public_key`
+        /// and `zcash_script::pq::check_body` accepts it.
+        fn pq_single_key_commitment(public_key: &[u8], body: &[u8]) -> Result<[u8; 32]>;
     }
 }

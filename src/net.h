@@ -96,6 +96,13 @@ CNode* FindNode(const CSubNet& subNet);
 CNode* FindNode(const std::string& addrName);
 CNode* FindNode(const CService& ip);
 CNode* ConnectNode(CAddress addrConnect, const char *pszDest = NULL);
+/**
+ * Marks outbound `node` as the sidecar peer if `strDest` is the one peer that `-connect`
+ * names. zcashd-compat then logs a DoS verdict against it instead of disconnecting or
+ * banning it (D-11). Nothing is marked for inbound peers, or when `-connect` is absent or
+ * names more than one peer.
+ */
+void MarkSidecarPeer(CNode& node, const std::string& strDest);
 bool OpenNetworkConnection(const CAddress& addrConnect, CSemaphoreGrant *grantOutbound = NULL, const char *strDest = NULL, bool fOneShot = false);
 unsigned short GetListenPort();
 bool BindListenPort(const CService &bindAddr, std::string& strError, bool fWhitelisted = false);
@@ -296,6 +303,8 @@ public:
     std::string strSubVer, cleanSubVer;
     CCriticalSection cs_SubVer; // used for both cleanSubVer and strSubVer
     bool fWhitelisted; // This peer can bypass DoS banning.
+    bool fSidecarPeer; // This peer is the single -connect peer: the Zakura node on the sidecar link.
+    int nSidecarFloorLogged; // The last epoch protocol version floor logged for this sidecar peer, or 0.
     bool fOneShot;
     bool fClient;
     bool fInbound;

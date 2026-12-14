@@ -37,7 +37,8 @@ Receiver libzcash::RecipientAddressToReceiver(const RecipientAddress& recipient)
         [](const CKeyID& key) { return Receiver(key); },
         [](const CScriptID& scriptId) { return Receiver(scriptId); },
         [](const libzcash::OrchardRawAddress& addr) { return Receiver(addr); },
-        [](const libzcash::SaplingPaymentAddress& addr) { return Receiver(addr); }
+        [](const libzcash::SaplingPaymentAddress& addr) { return Receiver(addr); },
+        [](const libzcash::PqTransparentReceiver& addr) { return Receiver(addr); }
     });
 }
 
@@ -58,6 +59,12 @@ std::string libzcash::DebugPrintReceiver(const Receiver& receiver) {
         },
         [&](const CKeyID &p2pkh) {
             return tfm::format("P2PKH(%s)", p2pkh.GetHex());
+        },
+        [&](const PqTransparentReceiver &pq) {
+            return tfm::format(
+                "PQ(%d, %s)",
+                pq.scheme,
+                HexStr(pq.commitment.begin(), pq.commitment.end()));
         },
         [&](const UnknownReceiver &unknown) {
             return tfm::format(

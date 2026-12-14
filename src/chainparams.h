@@ -13,6 +13,8 @@
 #include "protocol.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <rust/bridge.h>
@@ -61,7 +63,8 @@ public:
             consensus.vUpgrades[Consensus::UPGRADE_NU6_1].nActivationHeight,
             consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nActivationHeight,
             consensus.vUpgrades[Consensus::UPGRADE_NU6_3].nActivationHeight,
-            consensus.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight);
+            consensus.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight,
+            consensus.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight);
     }
     const CMessageHeader::MessageStartChars& MessageStart() const { return pchMessageStart; }
     int GetDefaultPort() const { return nDefaultPort; }
@@ -138,7 +141,7 @@ public:
     CScript GetFoundersRewardScriptAtHeight(int height) const;
     std::string GetFoundersRewardAddressAtIndex(int i) const;
     /** Enforce coinbase consensus rule in regtest mode */
-    void SetRegTestCoinbaseMustBeShielded() { consensus.fCoinbaseMustBeShielded = true; }
+    void SetRegTestCoinbaseMustBeShielded(bool mustBeShielded = true) { consensus.fCoinbaseMustBeShielded = mustBeShielded; }
 protected:
     CChainParams() {}
 
@@ -203,9 +206,51 @@ void SelectParams(const std::string& chain);
 std::unique_ptr<CChainParams> CreateChainParamsWithNU7ForTesting(const std::string& chain, int nu7ActivationHeight);
 
 /**
+ * Builds a separate copy of the Testnet parameters with NU8 at nu8ActivationHeight (and NU7
+ * at nu7ActivationHeight if given), deriving the ZIP 1018 funding streams as the real
+ * parameters do. There is no Mainnet counterpart: Mainnet has no NU8 height. For tests
+ * only; the global params are not affected.
+ */
+std::unique_ptr<CChainParams> CreateTestnetParamsWithNU8ForTesting(
+    int nu8ActivationHeight, std::optional<int> nu7ActivationHeight = std::nullopt);
+
+/**
  * Allows modifying the network upgrade regtest parameters.
  */
 void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivationHeight);
+
+/**
+ * Parses one -nuparams value, hexBranchId:activationHeight. Returns an error message,
+ * or sets idx and nActivationHeight and returns std::nullopt. Sprout is not an upgrade.
+ */
+std::optional<std::string> ParseNetworkUpgradeParam(
+    const std::string& value, Consensus::UpgradeIndex& idx, int& nActivationHeight);
+
+/**
+ * Applies the test-only configured-Testnet options to the Testnet parameters, as Zakura
+ * builds a configured Testnet (zakura-chain parameters/network/testnet.rs):
+ *
+ * - -testnetmagic=<8 hex digits> replaces the network magic and clears the public
+ *   Testnet seeds. It may not be the Mainnet, public Testnet or Regtest magic.
+ * - -nuparams=<hexBranchId>:<height> overlays activation heights on the public Testnet
+ *   heights. Heights must be positive and keep the upgrades in order.
+ * - -allowunshieldedcoinbase lets coinbase outputs be spent to transparent outputs.
+ *
+ * -nuparams and -allowunshieldedcoinbase require -testnetmagic, so a node on the public
+ * Testnet never changes its rules. Without any of these options the Testnet parameters
+ * are reset to the defaults. Call only while the Testnet is selected, before any other
+ * thread reads the parameters. Returns an error message, or std::nullopt on success.
+ */
+std::optional<std::string> ConfigureTestnetFromArgs();
+
+/**
+ * For tests only: sets the NU8 activation height of the Testnet parameters, so that a
+ * harness can replay a Testnet fork at a configured NU8 height (libzcashd_nu8diff.so).
+ * Only `Consensus::UPGRADE_NU8` is accepted, because earlier Testnet upgrades have
+ * constructor-derived state (such as funding streams and `nFutureTimestampSoftForkHeight`)
+ * that is not recomputed.
+ */
+void UpdateTestnetNetworkUpgradeParametersForTesting(Consensus::UpgradeIndex idx, int nActivationHeight);
 
 void UpdateRegtestPow(
     int64_t nPowMaxAdjustDown,
@@ -214,16 +259,18 @@ void UpdateRegtestPow(
     bool noRetargeting);
 
 /**
- * Allows modifying the regtest funding stream parameters.
+ * Allows modifying the regtest funding stream parameters. `std::nullopt` removes the
+ * stream, so a test can restore the default.
  */
-void UpdateFundingStreamParameters(Consensus::FundingStreamIndex idx, Consensus::FundingStream fs);
+void UpdateFundingStreamParameters(Consensus::FundingStreamIndex idx, std::optional<Consensus::FundingStream> fs);
 
 /**
- * Allows modifying the regtest one-time lockbox disbursement parameters.
+ * Allows modifying the regtest one-time lockbox disbursement parameters. `std::nullopt`
+ * removes the disbursement, so a test can restore the default.
  */
 void UpdateOnetimeLockboxDisbursementParameters(
     Consensus::OnetimeLockboxDisbursementIndex idx,
-    Consensus::OnetimeLockboxDisbursement ld);
+    std::optional<Consensus::OnetimeLockboxDisbursement> ld);
 
 /**
  * Allows modifying the regtest temporary Orchard disabling soft fork.
@@ -242,5 +289,23 @@ void UpdateRegtestInitialNSMValueBalance(std::optional<CAmount> balance);
  * no node option sets this.
  */
 void UpdateRegtestNSMReissuanceHeightForTesting(std::optional<int> nHeight);
+
+/**
+ * For tests only: replaces the regtest checkpoints and returns the previous ones, so that
+ * a test can connect blocks below a checkpoint. No node option sets this.
+ */
+MapCheckpoints UpdateRegtestCheckpointsForTesting(const MapCheckpoints& checkpoints);
+
+/**
+ * For tests only: sets whether regtest applies the standard transaction rules
+ * (RequireStandard), and returns the previous setting, so that a test can check mempool
+ * policy as Testnet and Mainnet apply it. No node option sets this.
+ */
+bool UpdateRegtestRequireStandardForTesting(bool requireStandard);
+
+/**
+ * For tests only: enables or disables regtest ZIP 209 turnstile and supply consistency checks.
+ */
+void UpdateRegtestZIP209EnabledForTesting(bool enabled);
 
 #endif // BITCOIN_CHAINPARAMS_H

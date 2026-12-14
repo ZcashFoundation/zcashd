@@ -1,6 +1,7 @@
 #include "Address.hpp"
 #include "zcash/address/unified.h"
 #include "util/strencodings.h"
+#include "crypto/common.h"
 
 #include <algorithm>
 #include <iostream>
@@ -69,28 +70,78 @@ static bool AddP2PKHReceiver(void* ua, const unsigned char* raw)
     return reinterpret_cast<libzcash::UnifiedAddress*>(ua)->AddReceiver(receiver);
 }
 
+/**
+ * `raw` MUST be 33 bytes: the scheme, then the commitment.
+ */
+static bool AddPqReceiver(void* ua, const unsigned char* raw)
+{
+    uint256 commitment;
+    std::copy(raw + 1, raw + 33, commitment.begin());
+    return reinterpret_cast<libzcash::UnifiedAddress*>(ua)->AddReceiver(
+        libzcash::PqTransparentReceiver(raw[0], commitment));
+}
+
 static bool AddUnknownReceiver(void* ua, uint32_t typecode, const unsigned char* data, size_t len)
 {
     libzcash::UnknownReceiver receiver(typecode, std::vector<uint8_t>(data, data + len));
     return reinterpret_cast<libzcash::UnifiedAddress*>(ua)->AddReceiver(receiver);
 }
 
+static bool AddMetadataItemCallback(void* ua, uint32_t typecode, const unsigned char* data, size_t len)
+{
+    return reinterpret_cast<libzcash::UnifiedAddress*>(ua)->AddMetadataItem(
+        libzcash::UnifiedMetadataItem(typecode, std::vector<uint8_t>(data, data + len)));
+}
+
 std::optional<UnifiedAddress> UnifiedAddress::Parse(const KeyConstants& keyConstants, const std::string& str) {
     libzcash::UnifiedAddress ua;
+    uint8_t revision = 0;
     if (zcash_address_parse_unified(
         str.c_str(),
         keyConstants.NetworkIDString().c_str(),
         &ua,
+        &revision,
         AddOrchardReceiver,
         AddSaplingReceiver,
         AddP2SHReceiver,
         AddP2PKHReceiver,
-        AddUnknownReceiver)
+        AddPqReceiver,
+        AddUnknownReceiver,
+        AddMetadataItemCallback)
     ) {
+        ua.SetRevision(static_cast<UnifiedAddressRevision>(revision));
         return ua;
     } else {
         return std::nullopt;
     }
+}
+
+bool UnifiedAddress::AddMetadataItem(UnifiedMetadataItem item) {
+    for (const auto& m : metadata) {
+        if (m.typecode == item.typecode) {
+            return false;
+        }
+    }
+    metadata.push_back(item);
+    return true;
+}
+
+std::optional<uint32_t> UnifiedAddress::GetExpiryHeight() const {
+    for (const auto& m : metadata) {
+        if (m.typecode == ZCASH_UA_TYPECODE_EXPIRY_HEIGHT && m.data.size() == 4) {
+            return ReadLE32(m.data.data());
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<uint64_t> UnifiedAddress::GetExpiryTime() const {
+    for (const auto& m : metadata) {
+        if (m.typecode == ZCASH_UA_TYPECODE_EXPIRY_TIME && m.data.size() == 8) {
+            return ReadLE64(m.data.data());
+        }
+    }
+    return std::nullopt;
 }
 
 std::vector<const Receiver*> UnifiedAddress::GetSorted() const {
@@ -169,20 +220,41 @@ std::optional<OrchardRawAddress> UnifiedAddress::GetOrchardReceiver() const {
     return std::nullopt;
 }
 
+std::optional<PqTransparentReceiver> UnifiedAddress::GetPqReceiver() const {
+    for (const auto& r : receivers) {
+        if (std::holds_alternative<PqTransparentReceiver>(r)) {
+            return std::get<PqTransparentReceiver>(r);
+        }
+    }
+
+    return std::nullopt;
+}
+
 std::optional<RecipientAddress> UnifiedAddress::GetPreferredRecipientAddress(
     const Consensus::Params& consensus, int height) const
 {
-    bool nu5Active = consensus.NetworkUpgradeActive(height, Consensus::UPGRADE_NU5);
+    // ZIP 316 Address Expiry items are must-understand; refuse expiring addresses until
+    // the sender can enforce their expiry.
+    if (GetExpiryHeight().has_value() || GetExpiryTime().has_value()) {
+        return std::nullopt;
+    }
+
+    // Common proves Orchard only with the NU6.3 circuit (zakura-core/common #553), so
+    // zcashd-compat cannot pay an Orchard receiver before NU6.3.
+    bool orchardPayable = consensus.NetworkUpgradeActive(height, Consensus::UPGRADE_NU6_3);
 
     // Return the first receiver type we recognize; receivers are sorted in
     // order from most-preferred to least.
     std::optional<RecipientAddress> result;
     for (const auto& receiver : *this) {
         examine(receiver, match {
-            [&](const OrchardRawAddress& addr) { if (nu5Active) result = addr; },
+            [&](const OrchardRawAddress& addr) { if (orchardPayable) result = addr; },
             [&](const SaplingPaymentAddress& addr) { result = addr; },
             [&](const CScriptID& addr) { result = addr; },
             [&](const CKeyID& addr) { result = addr; },
+            // The wallet cannot pay a PQ receiver yet (im-wallet-4), so it skips one and
+            // takes the next receiver it can pay.
+            [&](const PqTransparentReceiver& addr) { },
             [&](const UnknownReceiver& addr) { }
         });
 
@@ -199,6 +271,7 @@ bool HasKnownReceiverType(const Receiver& receiver) {
         [](const SaplingPaymentAddress& addr) { return true; },
         [](const CScriptID& addr) { return true; },
         [](const CKeyID& addr) { return true; },
+        [](const PqTransparentReceiver& addr) { return true; },
         [](const UnknownReceiver& addr) { return false; }
     });
 }
@@ -249,6 +322,11 @@ uint32_t TypecodeForReceiver::operator()(
     return ZCASH_UA_TYPECODE_P2PKH;
 }
 uint32_t TypecodeForReceiver::operator()(
+    const libzcash::PqTransparentReceiver &pq) const
+{
+    return static_cast<uint32_t>(libzcash::ReceiverType::PQ);
+}
+uint32_t TypecodeForReceiver::operator()(
     const libzcash::UnknownReceiver &unknown) const
 {
     return unknown.typecode;
@@ -269,6 +347,21 @@ std::optional<libzcash::UnifiedFullViewingKey> libzcash::UnifiedFullViewingKey::
     } else {
         return UnifiedFullViewingKey(ptr);
     }
+}
+
+std::optional<libzcash::UnifiedViewingKeyInfo> libzcash::InspectUnifiedViewingKey(
+        const std::string& str,
+        const KeyConstants& keyConstants) {
+    UnifiedViewingKeyInfo info;
+    if (!unified_viewing_key_inspect(
+            keyConstants.NetworkIDString().c_str(),
+            str.c_str(),
+            &info.isFull,
+            &info.revision,
+            &info.hasPqItem)) {
+        return std::nullopt;
+    }
+    return info;
 }
 
 std::string libzcash::UnifiedFullViewingKey::Encode(const KeyConstants& keyConstants) const {

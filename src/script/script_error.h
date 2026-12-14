@@ -53,6 +53,18 @@ typedef enum ScriptError_t
     /* softfork safeness */
     SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS,
 
+    /* The inputs of v7 transactions (ZIP 273), which Common verifies. The codes that
+     * `src/rust/src/v7_ffi.rs` returns equal these values, so append new codes only. */
+    SCRIPT_ERR_PQ_COMMITMENT,
+    SCRIPT_ERR_PQ_NO_BODY,
+    SCRIPT_ERR_PQ_SIG_SIZE,
+    SCRIPT_ERR_PQ_NULLFAIL,
+    SCRIPT_ERR_PQ_CHECK_BUDGET,
+    SCRIPT_ERR_PQ_REFUSED_OPCODE,
+    SCRIPT_ERR_PQ_OPERAND_SIZE,
+    SCRIPT_ERR_PQ_MINIMALIF,
+    SCRIPT_ERR_STACK_BYTES,
+
     SCRIPT_ERR_ERROR_COUNT
 } ScriptError;
 

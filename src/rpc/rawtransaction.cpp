@@ -210,6 +210,149 @@ static UniValue OrchardBundleToJSON(const OrchardBundle& rawBundle)
     return obj;
 }
 
+// The help text for the fields of a v7 transaction (ZIP 248), which copy Zakura's shapes
+// (zakura #2921, #2814, #2910).
+static std::string V7TxToJSONHelp(bool trailingComma)
+{
+    return
+        "  \"pqvin\" : [                 (array of json objects, optional) The PQ inputs of a v7 transaction, omitted when it has none\n"
+        "     {\n"
+        "       \"txid\" : \"id\",               (string) The id of the transaction whose PQ output the input spends\n"
+        "       \"vout\" : n,                  (numeric) The index of the spent PQ output\n"
+        "       \"scriptSig\" : {\n"
+        "         \"hex\" : \"hex\"              (string) The input's script; it has no asm, because PQ signatures exceed 520 bytes\n"
+        "       },\n"
+        "       \"sequence\" : n               (numeric) The sequence number\n"
+        "     }\n"
+        "     ,...\n"
+        "  ],\n"
+        "  \"pqvout\" : [                (array of json objects, optional) The PQ outputs of a v7 transaction, omitted when it has none\n"
+        "     {\n"
+        "       \"value\" : x.xxx,             (numeric) The value in " + CURRENCY_UNIT + "\n"
+        "       \"valueZat\" : n,              (numeric) The value in " + MINOR_CURRENCY_UNIT + "\n"
+        "       \"n\" : n,                     (numeric) The output index; PQ output j follows the k legacy outputs at index k + j\n"
+        "       \"parameterSet\" : \"name\",     (string) The parameter set that the output's header selects, eg \"bonsai\"\n"
+        "       \"format\" : n,                (numeric) The output's format byte\n"
+        "       \"scheme\" : n,                (numeric) The output's scheme byte\n"
+        "       \"commitment\" : \"hex\"       (string) The commitment to the script that may spend the output\n"
+        "     }\n"
+        "     ,...\n"
+        "  ],\n"
+        "  \"valuePoolDeltas\" : [       (array of json objects, only for version 7) The mValuePoolDeltas entries, in encoding order\n"
+        "     {\n"
+        "       \"bundleType\" : n,            (numeric) The ZIP 248 bundle type\n"
+        "       \"bundleVariant\" : n,         (numeric) The bundle variant\n"
+        "       \"value\" : x.xxx,             (numeric) The bundle's change to the transparent transaction value pool in " + CURRENCY_UNIT + "\n"
+        "       \"valueZat\" : n               (numeric) The same change in " + MINOR_CURRENCY_UNIT + "\n"
+        "     }\n"
+        "     ,...\n"
+        "  ],\n"
+        "  \"coinbase\" : {              (json object, only for a v7 coinbase transaction) The coinbase bundle\n"
+        "     \"blockHeight\" : n,             (numeric) The height of the block the transaction is mined in\n"
+        "     \"blockSubsidy\" : x.xxx,        (numeric) The block subsidy in " + CURRENCY_UNIT + "\n"
+        "     \"blockSubsidyZat\" : n,         (numeric) The block subsidy in " + MINOR_CURRENCY_UNIT + "\n"
+        "     \"lockboxDeposits\" : [          (array of json objects) The deposits into each lockbox, in ascending order of lockbox ID\n"
+        "       {\n"
+        "         \"lockboxId\" : n,           (numeric) The ZIP 248 lockbox ID\n"
+        "         \"value\" : x.xxx,           (numeric) The deposit in " + CURRENCY_UNIT + "\n"
+        "         \"valueZat\" : n             (numeric) The deposit in " + MINOR_CURRENCY_UNIT + "\n"
+        "       }\n"
+        "       ,...\n"
+        "     ],\n"
+        "     \"coinbaseData\" : \"hex\",      (string) The data chosen by the miner\n"
+        "     \"minerPoll\" : {                (json object, optional) The miner's poll response\n"
+        "       \"pollDigest\" : \"hex\",      (string) The digest identifying the poll\n"
+        "       \"signals\" : [ { \"signalCode\" : n, \"levelOfSupport\" : n }, ... ]\n"
+        "     }\n"
+        + std::string(trailingComma ? "  },\n" : "  }\n");
+}
+
+// See https://zips.z.cash/zip-0248. The fields copy Zakura's shapes (decision D-7):
+// `pqvin` and `pqvout` (zakura #2921), `valuePoolDeltas` and the `coinbase` object with
+// `lockboxDeposits` (zakura #2814, #2910).
+static void V7TxToJSON(const CTransaction& tx, UniValue& entry)
+{
+    const auto& v7 = tx.GetV7();
+    const auto& shape = v7.GetShape();
+    const auto fields = v7.GetTx().rpc_fields();
+
+    const auto pqPrevouts = tx.GetPqPrevouts();
+    if (!pqPrevouts.empty()) {
+        UniValue pqvin(UniValue::VARR);
+        for (size_t j = 0; j < pqPrevouts.size(); j++) {
+            const auto& script = fields.pq_input_scripts[j].script;
+            UniValue in(UniValue::VOBJ);
+            in.pushKV("txid", pqPrevouts[j].hash.GetHex());
+            in.pushKV("vout", (int64_t)pqPrevouts[j].n);
+            UniValue scriptSig(UniValue::VOBJ);
+            scriptSig.pushKV("hex", HexStr(script.begin(), script.end()));
+            in.pushKV("scriptSig", scriptSig);
+            in.pushKV("sequence", (int64_t)shape.pq_inputs[j].sequence);
+            pqvin.push_back(in);
+        }
+        entry.pushKV("pqvin", pqvin);
+    }
+
+    if (!shape.pq_outputs.empty()) {
+        UniValue pqvout(UniValue::VARR);
+        for (size_t j = 0; j < shape.pq_outputs.size(); j++) {
+            const auto& output = shape.pq_outputs[j];
+            UniValue out(UniValue::VOBJ);
+            out.pushKV("value", ValueFromAmount(output.value));
+            out.pushKV("valueZat", output.value);
+            out.pushKV("n", (int64_t)(tx.vout.size() + j));
+            out.pushKV("parameterSet", std::string(fields.pq_output_parameter_sets[j]));
+            out.pushKV("format", (int)output.script[0]);
+            out.pushKV("scheme", (int)output.script[1]);
+            out.pushKV("commitment", HexStr(output.script.begin() + 2, output.script.end()));
+            pqvout.push_back(out);
+        }
+        entry.pushKV("pqvout", pqvout);
+    }
+
+    UniValue deltas(UniValue::VARR);
+    for (const auto& delta : fields.value_pool_deltas) {
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("bundleType", (int64_t)delta.bundle_type);
+        obj.pushKV("bundleVariant", (int64_t)delta.bundle_variant);
+        obj.pushKV("value", ValueFromAmount(delta.value));
+        obj.pushKV("valueZat", delta.value);
+        deltas.push_back(obj);
+    }
+    entry.pushKV("valuePoolDeltas", deltas);
+
+    if (shape.is_coinbase) {
+        UniValue coinbase(UniValue::VOBJ);
+        coinbase.pushKV("blockHeight", (int64_t)shape.block_height);
+        coinbase.pushKV("blockSubsidy", ValueFromAmount(shape.block_subsidy));
+        coinbase.pushKV("blockSubsidyZat", shape.block_subsidy);
+        UniValue deposits(UniValue::VARR);
+        for (const auto& deposit : shape.lockbox_deposits) {
+            UniValue obj(UniValue::VOBJ);
+            obj.pushKV("lockboxId", (int64_t)deposit.lockbox_id);
+            obj.pushKV("value", ValueFromAmount(deposit.value));
+            obj.pushKV("valueZat", deposit.value);
+            deposits.push_back(obj);
+        }
+        coinbase.pushKV("lockboxDeposits", deposits);
+        coinbase.pushKV("coinbaseData", HexStr(fields.coinbase_data.begin(), fields.coinbase_data.end()));
+        if (fields.has_miner_poll) {
+            UniValue poll(UniValue::VOBJ);
+            poll.pushKV("pollDigest", HexStr(fields.poll_digest.begin(), fields.poll_digest.end()));
+            UniValue signals(UniValue::VARR);
+            for (const auto& signal : fields.miner_signals) {
+                UniValue obj(UniValue::VOBJ);
+                obj.pushKV("signalCode", (int)signal.signal_code);
+                obj.pushKV("levelOfSupport", (int)signal.level_of_support);
+                signals.push_back(obj);
+            }
+            poll.pushKV("signals", signals);
+            coinbase.pushKV("minerPoll", poll);
+        }
+        entry.pushKV("coinbase", coinbase);
+    }
+}
+
 void TxToJSON(const CTransaction& tx, const uint256 hashBlock, UniValue& entry)
 {
     const uint256 txid = tx.GetHash();
@@ -304,9 +447,13 @@ void TxToJSON(const CTransaction& tx, const uint256 hashBlock, UniValue& entry)
         if (tx.nVersion >= ZIP225_TX_VERSION) {
             entry.pushKV("orchard", OrchardBundleToJSON(tx.GetOrchardBundle()));
         }
-        if (tx.nVersion >= ZIP248_MIN_TX_VERSION) {
+        if (tx.nVersion >= V6_MIN_TX_VERSION) {
             entry.pushKV("ironwood", OrchardBundleToJSON(tx.GetIronwoodBundle()));
         }
+    }
+
+    if (tx.IsV7()) {
+        V7TxToJSON(tx, entry);
     }
 
     if (tx.nVersion >= 2 && tx.vJoinSplit.size() > 0) {
@@ -492,6 +639,7 @@ UniValue getrawtransaction(const UniValue& params, bool fHelp)
             "     \"bindingSig\" : \"hex\"       (string, optional) An Orchard binding signature on the SIGHASH transaction hash\n"
             "  },\n"
             "  \"ironwood\" : {...},             (JSON object, only for version >= 6) Ironwood bundle in the same form as \"orchard\"\n"
+            + V7TxToJSONHelp(true) +
             "  \"joinSplitPubKey\" : \"hex\",      (string, optional) An encoding of a JoinSplitSig public validating key\n"
             "  \"joinSplitSig\" : \"hex\",         (string, optional) The Sprout binding signature\n"
             "  \"blockhash\" : \"hash\",           (string) the block hash\n"
@@ -743,7 +891,9 @@ UniValue createrawtransaction(const UniValue& params, bool fHelp)
             if (nExpiryHeight < 0 || nExpiryHeight >= TX_EXPIRY_HEIGHT_THRESHOLD) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid parameter, expiryheight must be nonnegative and less than %d.", TX_EXPIRY_HEIGHT_THRESHOLD));
             }
-            // DoS mitigation: reject transactions expiring soon
+            // Guardrail for newly constructed transactions: avoid creating transactions
+            // that expire too soon to mine reliably (even though sendrawtransaction and
+            // the mempool admit expiring-soon transactions, matching Zakura).
             if (nExpiryHeight != 0 && nextBlockHeight + TX_EXPIRING_SOON_THRESHOLD > nExpiryHeight) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,
                     strprintf("Invalid parameter, expiryheight should be at least %d to avoid transaction expiring soon",
@@ -879,6 +1029,7 @@ UniValue decoderawtransaction(const UniValue& params, bool fHelp)
             "     }\n"
             "     ,...\n"
             "  ],\n"
+            + V7TxToJSONHelp(false) +
             "}\n"
 
             "\nExamples:\n"
@@ -1047,6 +1198,15 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
 
     if (txVariants.empty())
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Missing transaction");
+
+    // A v7 transaction serializes from its parsed form alone, so signatures written into
+    // vin would not reach the returned hex. Its signatures also sign the ZIP 248 digests
+    // of `v7::precompute`, which SignatureHash does not return.
+    for (const auto& variant : txVariants) {
+        if (variant.v7Data.has_value()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "signrawtransaction does not support v7 transactions");
+        }
+    }
 
     // mergedTx will end up with all the signatures; it
     // starts as a clone of the rawtx:
@@ -1279,19 +1439,6 @@ UniValue sendrawtransaction(const UniValue& params, bool fHelp)
     uint256 hashTx = tx.GetHash();
 
     auto chainparams = Params();
-
-    // DoS mitigation: reject transactions expiring soon
-    if (tx.nExpiryHeight > 0) {
-        int nextBlockHeight = chainActive.Height() + 1;
-        if (chainparams.GetConsensus().NetworkUpgradeActive(nextBlockHeight, Consensus::UPGRADE_OVERWINTER)) {
-            if (nextBlockHeight + TX_EXPIRING_SOON_THRESHOLD > tx.nExpiryHeight) {
-                throw JSONRPCError(RPC_TRANSACTION_REJECTED,
-                    strprintf("tx-expiring-soon: expiryheight is %d but should be at least %d to avoid transaction expiring soon",
-                    tx.nExpiryHeight,
-                    nextBlockHeight + TX_EXPIRING_SOON_THRESHOLD));
-            }
-        }
-    }
 
     bool fOverrideFees = false;
     if (params.size() > 1)

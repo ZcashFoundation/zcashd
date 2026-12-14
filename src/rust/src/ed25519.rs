@@ -6,6 +6,8 @@ use ed25519_zebra::{Signature, SigningKey, VerificationKey};
 use rand_core::OsRng;
 use std::convert::TryFrom;
 
+use crate::ffi_guard::guard;
+
 #[cxx::bridge(namespace = "ed25519")]
 mod ffi {
     struct SigningKey {
@@ -23,7 +25,7 @@ mod ffi {
     extern "Rust" {
         fn generate_keypair(sk: &mut SigningKey, vk: &mut VerificationKey);
         fn sign(sk: &SigningKey, msg: &[u8], signature: &mut Signature);
-        fn verify(vk: &VerificationKey, signature: &Signature, msg: &[u8]) -> bool;
+        fn verify(vk: &VerificationKey, signature: &Signature, msg: &[u8]) -> Result<bool>;
     }
 }
 
@@ -57,13 +59,19 @@ fn sign(sk: &ffi::SigningKey, msg: &[u8], signature: &mut ffi::Signature) {
 /// - the verification equation `[8][s]B = [8]R + [8][k]A` MUST be satisfied;
 /// - the alternate verification equation `[s]B = R + [k]A`, allowed by RFC 8032,
 ///   MUST NOT be used.
-fn verify(vk: &ffi::VerificationKey, signature: &ffi::Signature, msg: &[u8]) -> bool {
-    let vk = match VerificationKey::try_from(vk.bytes) {
-        Ok(vk) => vk,
-        Err(_) => return false,
-    };
+fn verify(
+    vk: &ffi::VerificationKey,
+    signature: &ffi::Signature,
+    msg: &[u8],
+) -> Result<bool, String> {
+    guard("ed25519::verify", || {
+        let vk = match VerificationKey::try_from(vk.bytes) {
+            Ok(vk) => vk,
+            Err(_) => return false,
+        };
 
-    let signature = Signature::from(signature.bytes);
+        let signature = Signature::from(signature.bytes);
 
-    vk.verify(&signature, msg).is_ok()
+        vk.verify(&signature, msg).is_ok()
+    })
 }

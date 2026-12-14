@@ -18,6 +18,10 @@
 static const CAmount MARGINAL_FEE = 1000;
 static const size_t GRACE_ACTIONS = 2;
 static const size_t P2PKH_STANDARD_INPUT_SIZE = 150;
+/// The aggregate transparent input bytes that one logical action covers in Zakura's mempool at
+/// every height, and in the wallet's fees from NU8 (Common `TRANSPARENT_INPUT_BYTES_PER_ACTION`).
+/// Before NU8 the wallet divides by P2PKH_STANDARD_INPUT_SIZE.
+static const size_t TRANSPARENT_INPUT_BYTES_PER_ACTION = 160;
 static const size_t P2PKH_STANDARD_OUTPUT_SIZE = 34;
 
 // Constants for block template construction.
@@ -40,18 +44,60 @@ static const int64_t EXPLICIT_FEE_RATIO_CAP = WEIGHT_RATIO_CAP * ZIP317_MARGINAL
 /// This is the lowest the conventional fee can be in ZIP 317.
 static const CAmount MINIMUM_FEE = MARGINAL_FEE * GRACE_ACTIONS;
 
+/// The fee per logical action that the mempool requires: Zakura's `zip317::MARGINAL_FEE`,
+/// which its mempool and block templates use (decision D-14). The wallet and
+/// `getstandardfee` keep paying MARGINAL_FEE, which covers it.
+static const CAmount MEMPOOL_MARGINAL_FEE = 400;
+
+/// The fee that the mempool requires for the two grace actions. It also caps the
+/// size-based minimum relay fee, as Zakura's `MEMPOOL_TX_FEE_REQUIREMENT_CAP` does.
+static const CAmount MEMPOOL_MINIMUM_FEE = MEMPOOL_MARGINAL_FEE * GRACE_ACTIONS;
+
 /// Return the conventional fee for the given `logicalActionCount` calculated according to
 /// <https://zips.z.cash/zip-0317#fee-calculation>.
 CAmount CalculateConventionalFee(size_t logicalActionCount);
 
+/// Return the conventional fee at the mempool's MEMPOOL_MARGINAL_FEE.
+CAmount CalculateMempoolConventionalFee(size_t logicalActionCount);
+
+/// Return the actions that `fee` leaves unpaid at the mempool's MEMPOOL_MARGINAL_FEE:
+/// max(0, max(GRACE_ACTIONS, logicalActionCount) - floor(fee / MEMPOOL_MARGINAL_FEE)), as
+/// Zakura's `zip317::unpaid_actions` computes it.
+size_t CalculateMempoolUnpaidActionCount(size_t logicalActionCount, CAmount fee);
+
+/// The bytes of the `sighashInfo` record that a v7 transaction encodes for each legacy and PQ
+/// input (Zakura and Common `SIGHASH_INFO_V0`).
+static const size_t V7_SIGHASH_INFO_SIZE = 2;
+/// The bytes that ZIP 317 counts for a PQ input apart from its script: a 36-byte previous
+/// output, a 4-byte sequence number and the `sighashInfo` of its authorizing record
+/// (ZIP 273 "Fees"; Zakura `PQ_INPUT_FIXED_SIZE`).
+static const size_t PQ_INPUT_FIXED_SIZE = 36 + 4 + V7_SIGHASH_INFO_SIZE;
+/// The bytes that ZIP 317 counts for a PQ output: its 8-byte value, format, scheme and
+/// 32-byte commitment (ZIP 273 "Fees"; Zakura `PQ_OUTPUT_BYTES`).
+static const size_t PQ_OUTPUT_SIZE = 8 + 1 + 1 + 32;
+
 /// Return the number of logical actions calculated according to
 /// <https://zips.z.cash/zip-0317#fee-calculation>.
+///
+/// `pqInputScriptSizes` holds the script length of each PQ input of a v7 transaction, and
+/// `pqOutputCount` its number of PQ outputs. ZIP 317 counts a PQ input of script length L
+/// as PQ_INPUT_FIXED_SIZE + CompactSizeLen(L) + L bytes of `tx_in_total_size`, and a PQ
+/// output as PQ_OUTPUT_SIZE bytes of `tx_out_total_size`, with no signature discount
+/// (ZIP 273 "Fees"; Zakura `zip317::conventional_actions`).
+///
+/// `legacySighashSize` is added to `tx_in_total_size` for each input in `vin`: the
+/// V7_SIGHASH_INFO_SIZE record of a v7 input, or 0. `inputBytesPerAction` divides
+/// `tx_in_total_size`.
 size_t CalculateLogicalActionCount(
         const std::vector<CTxIn>& vin,
         const std::vector<CTxOut>& vout,
         unsigned int joinSplitCount,
         unsigned int saplingSpendCount,
         unsigned int saplingOutputCount,
-        unsigned int orchardActionCount);
+        unsigned int orchardActionCount,
+        const std::vector<size_t>& pqInputScriptSizes,
+        size_t pqOutputCount,
+        size_t legacySighashSize,
+        size_t inputBytesPerAction);
 
 #endif // ZCASH_ZIP317_H

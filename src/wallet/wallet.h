@@ -8,6 +8,7 @@
 #define BITCOIN_WALLET_WALLET_H
 
 #include "amount.h"
+#include "clientversion.h"
 #include "asyncrpcoperation.h"
 #include "coins.h"
 #include "key.h"
@@ -24,6 +25,7 @@
 #include "script/ismine.h"
 #include "wallet/crypter.h"
 #include "wallet/orchard.h"
+#include "wallet/pq_wallet.h"
 #include "wallet/walletdb.h"
 #include "wallet/rpcwallet.h"
 #include "zcash/address/unified.h"
@@ -99,8 +101,15 @@ enum WalletFeature
     FEATURE_WALLETCRYPT = 40000, // wallet encryption
     FEATURE_COMPRPUBKEY = 60000, // compressed public keys
 
-    FEATURE_LATEST = 60000
+    FEATURE_LATEST = 60000,
+
+    // ZIP 333 PQ keys (wd-4): the first PQ derivation raises `minversion` to the release
+    // that first writes `pqaccount`, `pqkey` and `pqissued` records, so an older binary
+    // refuses the wallet (DB_TOO_NEW) instead of hiding its PQ funds. `-upgradewallet`
+    // never sets it; only a PQ derivation does.
+    FEATURE_PQ = 6200250
 };
+static_assert(FEATURE_PQ <= CLIENT_VERSION, "FEATURE_PQ must not exceed CLIENT_VERSION");
 
 
 /** A key pool entry */
@@ -449,7 +458,18 @@ public:
 enum class WalletUAGenerationError {
     NoSuchAccount,
     ExistingAddressMismatch,
-    WalletEncrypted
+    WalletEncrypted,
+    // A PQ address holds only "pq" and "orchard" receivers (ZIP 333 "Unified Addresses").
+    PqReceiverTypes,
+    // The issue window has no unissued index: a new PQ receiver waits until a payment to
+    // the last one settles (ZIP 333 "Window"; wd-5, wd-6).
+    PqNoNewReceiver,
+    // The requested PQ index is at or past the end of the issue window.
+    PqIndexNotIssuable,
+    // The account's PQ key mode is already set to another value (wd-3).
+    PqModeMismatch,
+    // Rust refused the derivation: Mainnet while ZIP 333 is provisional, or a bad seed.
+    PqDerivationFailed
 };
 
 typedef std::variant<
@@ -905,6 +925,14 @@ public:
         return receiverTypes.empty() || receiverTypes.count(libzcash::ReceiverType::Orchard) > 0;
     }
 
+    /**
+     * PQ coins are selected only when the pattern names `ReceiverType::PQ`: an account
+     * send selects them only from a PQ address.
+     */
+    bool IncludesPq() const {
+        return receiverTypes.count(libzcash::ReceiverType::PQ) > 0;
+    }
+
     friend bool operator==(const AccountZTXOPattern &a, const AccountZTXOPattern &b) {
         return a.accountId == b.accountId && a.receiverTypes == b.receiverTypes;
     }
@@ -943,8 +971,9 @@ private:
 
     ZTXOSelector(ZTXOPattern patternIn, bool requireSpendingKeysIn, TransparentCoinbasePolicy transparentCoinbasePolicy):
         pattern(patternIn), requireSpendingKeys(requireSpendingKeysIn), transparentCoinbasePolicy(transparentCoinbasePolicy) {
-        // We can’t require transparent coinbase unless we’re selecting transparent funds.
-        assert(SelectsTransparent() || transparentCoinbasePolicy != TransparentCoinbasePolicy::Require);
+        // We can’t require transparent coinbase unless we’re selecting transparent funds,
+        // legacy or PQ.
+        assert(SelectsTransparent() || SelectsPq() || transparentCoinbasePolicy != TransparentCoinbasePolicy::Require);
 }
 
     friend class CWallet;
@@ -965,6 +994,7 @@ public:
     bool SelectsSprout() const;
     bool SelectsSapling() const;
     bool SelectsOrchard() const;
+    bool SelectsPq() const;
 };
 
 enum class RecipientType {
@@ -972,6 +1002,23 @@ enum class RecipientType {
     WalletInternalAddress,
     LegacyChangeAddress,
     CounterpartyAddress
+};
+
+/**
+ * A PQ coin of the wallet: PQ output j of the wallet transaction `wtx`, at outpoint
+ * (txid, n + j) where n is the number of legacy outputs (ZIP 248; ZIP 273 "Outpoints and
+ * coin kinds"). `origin` names the wallet key that the commitment belongs to.
+ */
+class PqCoin {
+public:
+    const CWalletTx* wtx;
+    COutPoint outpoint;
+    CAmount value;
+    uint8_t scheme;
+    uint256 commitment;
+    PqKeyOrigin origin;
+    int depth;
+    bool isCoinbase;
 };
 
 class SpendableInputs {
@@ -985,6 +1032,9 @@ public:
     std::vector<SproutNoteEntry> sproutNoteEntries;
     std::vector<SaplingNoteEntry> saplingNoteEntries;
     std::vector<OrchardNoteMetadata> orchardNoteMetadata;
+    //! Filled only for a selector that names `ReceiverType::PQ` (see `ZTXOSelector::SelectsPq`).
+    //! `LimitToAmount` never keeps them together with notes (wd-10).
+    std::vector<PqCoin> pqCoins;
 
     /**
      * Retain the first `maxUtxoCount` utxos, and discard the rest.
@@ -1019,6 +1069,7 @@ public:
         result += GetSproutTotal();
         result += GetSaplingTotal();
         result += GetOrchardTotal();
+        result += GetPqTotal();
         return result;
     }
 
@@ -1054,11 +1105,45 @@ public:
         return result;
     }
 
+    CAmount GetPqTotal() const {
+        CAmount result = 0;
+        for (const auto& t : pqCoins) {
+            result += t.value;
+        }
+        return result;
+    }
+
     /**
      * Return whether or not the set of selected UTXOs contains
      * coinbase outputs.
      */
     bool HasTransparentCoinbase() const;
+
+    /**
+     * Returns true if any input comes from outside the Sapling pool (ZIP 219).
+     */
+    bool HasNonSaplingInputs() const {
+        return !utxos.empty() || !sproutNoteEntries.empty() || !orchardNoteMetadata.empty() ||
+            !pqCoins.empty();
+    }
+
+    /** Returns true if a PQ coin is among the inputs. */
+    bool HasPqInputs() const {
+        return !pqCoins.empty();
+    }
+
+    /** Returns true if a PQ coinbase coin is among the inputs. */
+    bool HasPqCoinbase() const {
+        for (const auto& coin : pqCoins) {
+            if (coin.isCoinbase) return true;
+        }
+        return false;
+    }
+
+    /** Returns true if any Sprout, Sapling or Orchard note is among the inputs. */
+    bool HasNotes() const {
+        return !sproutNoteEntries.empty() || !saplingNoteEntries.empty() || !orchardNoteMetadata.empty();
+    }
 
     /**
      * List spendable inputs in zrpcunsafe log entries.
@@ -1455,6 +1540,32 @@ public:
     std::map<std::pair<libzcash::SeedFingerprint, libzcash::AccountId>, libzcash::UFVKId> mapUnifiedAccountKeys;
     std::map<libzcash::UFVKId, UFVKAddressMetadata> mapUfvkAddressMetadata;
 
+    //! ZIP 333 PQ state of each unified account (wd-2 to wd-4).
+    std::map<std::pair<libzcash::SeedFingerprint, libzcash::AccountId>, PqAccount> mapPqAccounts;
+    //! Every PQ key the wallet derived, with its issuance.
+    std::map<PqKeyOrigin, PqKeyRecord> mapPqKeys;
+    //! The commitment of each derived PQ key, for finding PQ outputs that pay the wallet.
+    std::map<uint256, PqKeyOrigin> mapPqCommitments;
+    //! Every PQ output that pays a derived PQ key, by its outpoint (txid, n + j). The
+    //! wallet watches every derived key (ZIP 333 "Window"; nu8-229).
+    std::map<COutPoint, PqKeyOrigin> mapPqCoins;
+    //! Wallet transactions that hold PQ outputs, which the wallet checks again for its
+    //! coins when it derives a key.
+    std::set<uint256> setPqTxs;
+    //! For each account, the watch window end that waits for the mnemonic seed, and the
+    //! height from which payments to those keys may appear: a locked wallet derives these
+    //! keys at its next unlock.
+    std::map<std::pair<libzcash::SeedFingerprint, libzcash::AccountId>, std::pair<uint32_t, int>> mapPqPendingWatch;
+    //! Set when an unlock derived queued keys: the height from which `RescanForPqWatchKeys`
+    //! scans for the payments that the locked wallet could not see.
+    std::optional<int> nPqRescanHeight;
+    //! The signatures that each PQ key has published (wd-13; `pqsigcount` records).
+    std::map<PqKeyOrigin, uint64_t> mapPqSigCounts;
+    //! Earliest chain height at which `ChainTip` may need to run `UpdatePqWatchWindow`,
+    //! or `std::nullopt` when no tracked PQ coin can advance any account's watch window.
+    //! Reset to `0` whenever PQ accounts, keys, coins, or the chain tip change via disconnect.
+    std::optional<int> nPqNextWatchHeight;
+
     typedef std::map<unsigned int, CMasterKey> MasterKeyMap;
     MasterKeyMap mapMasterKeys;
     unsigned int nMasterKeyMaxID;
@@ -1495,6 +1606,8 @@ public:
         nTimeFirstKey = 0;
         fBroadcastTransactions = false;
         nWitnessCacheSize = 0;
+        nPqRescanHeight = std::nullopt;
+        nPqNextWatchHeight = 0;
         networkIdString = params.NetworkIDString();
         validationInterfaceBatchScanner = new WalletBatchScanner(this);
     }
@@ -1872,10 +1985,119 @@ public:
     //!
     //! If no diversifier index is provided, the next unused diversifier index
     //! will be selected.
+    //!
+    //! If the receiver types include `ReceiverType::PQ`, this issues a ZIP 333 PQ
+    //! address instead: a Revision 2 address that holds the PQ receiver of key j, where j
+    //! is the diversifier index, and always pairs with the account's Orchard receiver at j
+    //! unless another address at j has already shown Orchard. `pqMode` sets the account's
+    //! key mode at its first PQ derivation.
     WalletUAGenerationResult GenerateUnifiedAddress(
         const libzcash::AccountId& accountId,
         const std::set<libzcash::ReceiverType>& receivers,
-        std::optional<libzcash::diversifier_index_t> j = std::nullopt);
+        std::optional<libzcash::diversifier_index_t> j = std::nullopt,
+        std::optional<PqKeyMode> pqMode = std::nullopt);
+
+    bool LoadPqAccount(
+        const libzcash::SeedFingerprint& seedFp,
+        libzcash::AccountId account,
+        const PqAccount& pqAccount);
+    bool LoadPqKey(const PqKeyRecord& record);
+    bool LoadPqIssued(const PqKeyOrigin& origin, const PqIssuance& issuance);
+    void LoadPqSigCount(const PqKeyOrigin& origin, uint64_t count);
+
+    //! The signatures that the key at `origin` has published.
+    uint64_t GetPqSigCount(const PqKeyOrigin& origin) const;
+
+    //! The key mode of the derived key at `origin`, if the wallet derived it.
+    std::optional<PqKeyMode> GetPqKeyMode(const PqKeyOrigin& origin) const;
+
+    //! Refuses, with the reason, if signing one input for each coin in `coins` would take
+    //! a key past its ZIP 274 budget (wd-13).
+    std::optional<std::string> CheckPqSignatureBudget(const std::vector<PqCoin>& coins) const;
+
+    //! Counts one signature for each PQ input of `tx` that spends a coin of this wallet,
+    //! then writes and flushes the new counts. Returns false if a count would pass its
+    //! budget or a write fails. `CommitTransaction` calls it before relay.
+    bool RecordPqSignatures(const CTransaction& tx);
+
+    //! The wallet's PQ commit path (case-164). Commits to `key` only if its body is the
+    //! single-key body of its public key and `check_body` accepts it; then raises
+    //! `minversion` to `FEATURE_PQ` and writes the `pqkey` record. A refused key leaves
+    //! the wallet unchanged.
+    std::variant<PqKeyRecord, PqKeyError> AddPqKey(const PqDerivedKey& key);
+
+    //! The account's PQ state, if it has derived a PQ key.
+    std::optional<PqAccount> GetPqAccount(libzcash::AccountId account) const;
+
+    //! For each external PQ index of the account that has received a payment, the depth
+    //! of its deepest payment in the best chain. Payments that are not in the best chain
+    //! or the mempool do not count.
+    std::map<uint32_t, int> GetPqPaymentDepths(libzcash::AccountId account) const;
+
+    //! The wallet key that the PQ output `pqOutput` pays, if it pays one: scheme Bonsai
+    //! and a commitment of a derived key (ZIP 273).
+    std::optional<PqKeyOrigin> GetPqOutputOrigin(const CTxOut& pqOutput) const;
+
+    //! The PQ coin at `outpoint` if it pays a derived key: the output and its key.
+    std::optional<std::pair<CTxOut, PqKeyOrigin>> GetPqCoin(const COutPoint& outpoint) const;
+
+    //! The value of the PQ outputs of `tx` that pay derived keys.
+    CAmount GetPqCredit(const CTransaction& tx) const;
+
+    //! The value of the wallet's PQ coins that the PQ inputs of `tx` spend.
+    CAmount GetPqDebit(const CTransaction& tx) const;
+
+    //! The wallet's unspent, mature PQ coins with depth in [minDepth, maxDepth], of
+    //! `account` if one is given. Locked coins are included when `includeLocked` is
+    //! true; zero-valued coins are not.
+    std::vector<PqCoin> GetUnspentPqCoins(
+        const std::optional<int>& asOfHeight,
+        int minDepth,
+        int maxDepth,
+        std::optional<libzcash::AccountId> account = std::nullopt,
+        bool includeLocked = true) const;
+
+    //! ZIP 333 "Window" (nu8-229, wd-5): derives and watches every external key below the
+    //! watch window end of each PQ account, at settlement depth
+    //! `PQ_WATCH_SETTLEMENT_DEPTH`. A locked wallet queues the derivation for its next
+    //! unlock. When `recordRescanHeight` is true, records the earliest payment height in
+    //! `nPqRescanHeight` for each account where a key is derived. `ChainTip`,
+    //! `ScanForWalletTransactions`, `InitLoadWallet`, and `RescanForPqWatchKeys` call this.
+    void UpdatePqWatchWindow(bool recordRescanHeight = false);
+
+    //! Rescans from `nPqRescanHeight` after an unlock derived queued PQ keys, so that the
+    //! wallet finds the payments to them that arrived while it was locked. Callers hold
+    //! cs_main and cs_wallet, as `walletpassphrase` does.
+    void RescanForPqWatchKeys();
+
+    //! The PQ addresses that the account has issued, by index.
+    std::map<uint32_t, libzcash::UnifiedAddress> GetIssuedPqAddresses(libzcash::AccountId account) const;
+
+    //! Rebuilds the issued PQ address of the key at `origin`.
+    std::optional<libzcash::UnifiedAddress> GetIssuedPqAddress(const PqKeyOrigin& origin) const;
+
+private:
+    //! Derives and stores the account's missing keys below `windowEnd`, or queues them in
+    //! `mapPqPendingWatch` while the mnemonic seed is locked; payments to them may appear
+    //! from `rescanHeight`. Returns whether it derived a key.
+    bool DerivePqWatchKeys(
+        const libzcash::SeedFingerprint& seedFp,
+        libzcash::AccountId account,
+        uint32_t windowEnd,
+        int rescanHeight);
+    //! Records the PQ outputs of `wtx` that pay derived keys in `mapPqCoins`, and returns
+    //! the outpoints it recorded for the first time.
+    std::vector<COutPoint> IndexPqCoins(const CWalletTx& wtx);
+    //! Checks every wallet transaction with PQ outputs again after a new key, and marks
+    //! the transactions that hold or spend a newly found coin dirty.
+    void ReindexPqCoins();
+
+    WalletUAGenerationResult GeneratePqAddress(
+        const libzcash::AccountId& accountId,
+        const std::set<libzcash::ReceiverType>& receiverTypes,
+        std::optional<libzcash::diversifier_index_t> j,
+        std::optional<PqKeyMode> pqMode);
+public:
 
     bool AddUnifiedFullViewingKey(const libzcash::UnifiedFullViewingKey &ufvk);
 
@@ -2031,7 +2253,8 @@ public:
 
     /**
      * The set of default receiver types used when the wallet generates
-     * unified addresses, as of the specified chain height.
+     * unified addresses for a block at the specified height. From NU8 the set
+     * omits Sapling (ZIP 219).
      */
     static std::set<libzcash::ReceiverType> DefaultReceiverTypes(int nHeight);
 
@@ -2413,6 +2636,7 @@ public:
     std::optional<libzcash::ZcashdUnifiedFullViewingKey> operator()(const libzcash::SaplingPaymentAddress& saplingAddr) const;
     std::optional<libzcash::ZcashdUnifiedFullViewingKey> operator()(const CScriptID& scriptId) const;
     std::optional<libzcash::ZcashdUnifiedFullViewingKey> operator()(const CKeyID& keyId) const;
+    std::optional<libzcash::ZcashdUnifiedFullViewingKey> operator()(const libzcash::PqTransparentReceiver& pq) const;
     std::optional<libzcash::ZcashdUnifiedFullViewingKey> operator()(const libzcash::UnknownReceiver& receiver) const;
 };
 
@@ -2433,6 +2657,7 @@ public:
     std::optional<libzcash::UnifiedAddress> operator()(const libzcash::SaplingPaymentAddress& saplingAddr) const;
     std::optional<libzcash::UnifiedAddress> operator()(const CScriptID& scriptId) const;
     std::optional<libzcash::UnifiedAddress> operator()(const CKeyID& keyId) const;
+    std::optional<libzcash::UnifiedAddress> operator()(const libzcash::PqTransparentReceiver& pq) const;
     std::optional<libzcash::UnifiedAddress> operator()(const libzcash::UnknownReceiver& receiver) const;
 };
 

@@ -1,0 +1,4 @@
+{
+  global: nu8diff_*;
+  local: *;
+};

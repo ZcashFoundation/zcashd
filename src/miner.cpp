@@ -119,7 +119,9 @@ public:
 
     CAmount SetFoundersRewardAndGetMinerValue(sapling::Builder& saplingBuilder) const {
         const auto& consensus = chainparams.GetConsensus();
-        const auto block_subsidy = consensus.GetBlockSubsidy(nHeight);
+        // The funding streams take their shares of the block subsidy with the ZIP 237
+        // reissuance bonus, as in Zakura.
+        const auto block_subsidy = consensus.GetBlockSubsidy(nHeight) + additionalSubsidy;
 
         if (nHeight > 0) {
             if (chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_CANOPY)) {
@@ -129,6 +131,9 @@ public:
 
                     examine(fs.Recipient(consensus, nHeight), match {
                         [&](const libzcash::SaplingPaymentAddress& pa) {
+                            if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU8)) {
+                                throw std::runtime_error("Sapling funding stream recipients are invalid from NU8 (ZIP 219)");
+                            }
                             LogPrint("pow", "%s: Adding Sapling funding stream output of value %d", __func__, amount);
                             saplingBuilder.add_recipient(
                                 {},
@@ -167,12 +172,11 @@ public:
                 }
             }
         }
-        const CAmount miner_reward = MinerSubsidy(chainparams, nHeight);
+        const CAmount miner_reward = MinerSubsidy(chainparams, nHeight, additionalSubsidy);
         LogPrint("pow", "%s: Miner reward at height %d is %d", __func__, nHeight, miner_reward);
 
-        // ZIP 237 reissuance goes to the miner: funding streams never overlap it (see
-        // init.cpp). ZIP 235 leaves the miner only its share of the fees.
-        return miner_reward + additionalSubsidy + consensus.MinerFeeShare(nHeight, nFees);
+        // ZIP 235 leaves the miner only its share of the fees.
+        return miner_reward + consensus.MinerFeeShare(nHeight, nFees);
     }
 
     void ComputeBindingSig(rust::Box<sapling::Builder> saplingBuilder, std::optional<orchard::UnauthorizedBundle> orchardBundle) const {
@@ -215,7 +219,7 @@ public:
     // Create Orchard output
     void operator()(const libzcash::OrchardRawAddress &to) const {
         if (chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU6_3)) {
-            throw std::runtime_error("Orchard shielded coinbase invalid from NU6.3; use transparent/Sapling -mineraddress or mine with Zebra");
+            throw std::runtime_error("Orchard shielded coinbase invalid from NU6.3; use a transparent -mineraddress (or a Sapling one before NU8) or mine with Zebra");
         }
 
         std::array<uint8_t, 32> saplingAnchor{};
@@ -262,6 +266,11 @@ public:
 
     // Create Sapling output
     void operator()(const libzcash::SaplingPaymentAddress &pa) const {
+        // ZIP 219: a coinbase transaction has no Sapling outputs from NU8.
+        if (chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU8)) {
+            throw std::runtime_error("Sapling shielded coinbase invalid from NU8 (ZIP 219); use a transparent -mineraddress or mine with Zebra");
+        }
+
         std::array<uint8_t, 32> saplingAnchor{};
         auto saplingBuilder = sapling::new_builder(*chainparams.RustNetwork(), nHeight, saplingAnchor, true);
 
@@ -294,10 +303,10 @@ public:
     }
 };
 
-CAmount MinerSubsidy(const CChainParams& chainparams, int nHeight)
+CAmount MinerSubsidy(const CChainParams& chainparams, int nHeight, CAmount additionalSubsidy)
 {
     const auto& consensus = chainparams.GetConsensus();
-    const CAmount blockSubsidy = consensus.GetBlockSubsidy(nHeight);
+    const CAmount blockSubsidy = consensus.GetBlockSubsidy(nHeight) + additionalSubsidy;
     if (nHeight == 0) {
         return blockSubsidy;
     }
@@ -691,7 +700,7 @@ void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
                   __func__,
                   iter->GetTx().GetHash().ToString(),
                   FormatMoney(iter->GetModifiedFee()),
-                  FormatMoney(iter->GetTx().GetConventionalFee()),
+                  FormatMoney(iter->GetTx().GetMempoolConventionalFee()),
                   iter->GetTxSize(),
                   iter->GetTx().GetLogicalActionCount(),
                   iter->GetUnpaidActionCount());

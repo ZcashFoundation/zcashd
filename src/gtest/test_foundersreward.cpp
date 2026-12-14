@@ -31,6 +31,7 @@ TEST(FoundersRewardTest, create_testnet_2of3multisig) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
     bool fFirstRun;
     auto pWallet = std::make_shared<CWallet>("wallet.dat");
     ASSERT_EQ(DB_LOAD_OK, pWallet->LoadWallet(fFirstRun));

@@ -133,11 +133,15 @@ public:
     ScopedNU7Wallet& operator=(const ScopedNU7Wallet&) = delete;
 };
 
-/// Expects that the fee calculated during transaction construction matches the fee used by block
-/// construction. It allows the fee included in the transaction to be `MARGINAL_FEE` higher than the
-/// fee expected by block construction.
+/// Expects that the fee calculated during transaction construction matches the conventional fee of
+/// the built transaction, counted before NU8 as the wallet counts it. It allows the fee included in
+/// the transaction to be `MARGINAL_FEE` higher than that.
+///
+/// Before NU8 the wallet counts 150 transparent input bytes per action, as Common's wallet does,
+/// while block construction counts Zakura's 160 at every height.
 void ExpectConsistentFee(const TransactionStrategy& strategy, const TransactionEffects& effects)
 {
+    ASSERT_FALSE(Params().GetConsensus().NetworkUpgradeActive(chainActive.Height() + 1, Consensus::UPGRADE_NU8));
     auto buildResult = effects.ApproveAndBuild(
             Params(),
             *pwalletMain,
@@ -145,11 +149,21 @@ void ExpectConsistentFee(const TransactionStrategy& strategy, const TransactionE
             strategy);
     auto tx = buildResult.GetTxOrThrow();
 
-    auto expectedFee = tx.GetConventionalFee();
+    auto expectedFee = CalculateConventionalFee(CalculateLogicalActionCount(
+            tx.vin,
+            tx.vout,
+            tx.vJoinSplit.size(),
+            tx.GetSaplingSpendsCount(),
+            tx.GetSaplingOutputsCount(),
+            tx.GetOrchardBundle().GetNumActions(),
+            {},
+            0,
+            0,
+            P2PKH_STANDARD_INPUT_SIZE));
     // Allow one incremental fee tick of buffer above the conventional fee.
     EXPECT_TRUE(effects.GetFee() == expectedFee || effects.GetFee() == expectedFee + MARGINAL_FEE)
         << "effects.GetFee() = " << effects.GetFee() << std::endl
-        << "tx.GetConventionalFee() = " << expectedFee;
+        << "conventional fee = " << expectedFee;
 }
 }
 

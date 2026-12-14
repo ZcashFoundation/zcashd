@@ -45,6 +45,7 @@ enum UpgradeIndex : uint32_t {
     UPGRADE_NU6_2,
     UPGRADE_NU6_3,
     UPGRADE_NU7,
+    UPGRADE_NU8,
     // Add new network upgrades before this line.
     // NOTE: Also add new upgrades to NetworkUpgradeInfo in upgrades.cpp
     UPGRADE_ZFUTURE,
@@ -96,25 +97,36 @@ struct NetworkUpgrade {
 };
 
 /**
- * Type for the development funding lockbox(es). At present there is only one; this is
- * not implemented as a singleton because it needs to be copyable so long as the
- * `FundingStream` type is so.
+ * A development funding lockbox that a funding stream pays into, named by its ZIP 248
+ * `lockboxId` (ZIP 248 "Lockbox Identifier Registry"). A lockbox stream pays no coinbase
+ * output; its value goes into the lockbox's own chain value pool.
  */
 class Lockbox
 {
 public:
-    Lockbox() {}
+    /** DEFERRED_POOL (ZIP 2001), which ZIP 271 disburses from. */
+    static constexpr uint32_t DEFERRED_POOL = 0;
+    /** FDLDF_POOL, the Future Dev and Legal Defense Fund lockbox (ZIP 1018). */
+    static constexpr uint32_t FDLDF_POOL = 1;
 
-    // At present there is only a single lockbox.
+    Lockbox() : id(DEFERRED_POOL) {}
+    explicit Lockbox(uint32_t id) : id(id) {}
+
+    /** The ZIP 248 `lockboxId`. */
+    uint32_t Id() const { return id; }
+
     friend bool operator==(const Lockbox& lhs, const Lockbox& rhs)
     {
-        return true;
+        return lhs.id == rhs.id;
     }
 
     friend bool operator<(const Lockbox& lhs, const Lockbox& rhs)
     {
-        return false;
+        return lhs.id < rhs.id;
     }
+
+private:
+    uint32_t id;
 };
 
 typedef std::variant<libzcash::SaplingPaymentAddress, CScript, Lockbox> FundingStreamRecipient;
@@ -133,6 +145,7 @@ enum FundingStreamIndex : uint32_t {
     FS_DEFERRED,
     FS_FPF_ZCG_H3,
     FS_CCF_H3,
+    FS_FDLDF_H3,
     MAX_FUNDING_STREAMS,
 };
 const auto FIRST_FUNDING_STREAM = FS_ZIP214_BP;
@@ -341,15 +354,19 @@ static const unsigned int PRE_BLOSSOM_REGTEST_HALVING_INTERVAL = 144;
 int NU7AdjustedFundingStreamHeight(int height, std::optional<int> nu7Activation);
 
 /**
- * ZIP 237 BLOCK_SUBSIDY_FRACTION from NU7: floor(LN2_SCALED / PostNU7HalvingInterval) / 10^10.
- * As in Zakura, the fraction is the same on every network.
+ * ZIP 237 BLOCK_SUBSIDY_FRACTION from NU7: floor(LN2_SCALED / PostNU7HalvingInterval) / 10^10,
+ * where PostNU7HalvingInterval is the network's own (Params::NSMBlockSubsidyFractionNumerator).
+ * As in Zakura's `block_subsidy_fraction_numerator` (zakura #1591), the numerator is 1,375 on
+ * Mainnet and Testnet and 8,022,777 on Regtest.
  */
 static const int64_t NSM_LN2_SCALED = 6931680000;
-static const int64_t NSM_BLOCK_SUBSIDY_FRACTION_NUMERATOR = 1375;
 static const int64_t NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR = 10000000000;
 static_assert(
-    NSM_LN2_SCALED / POST_NU7_HALVING_INTERVAL(PRE_BLOSSOM_HALVING_INTERVAL) == NSM_BLOCK_SUBSIDY_FRACTION_NUMERATOR,
-    "ZIP 237 BLOCK_SUBSIDY_FRACTION numerator is floor(LN2_SCALED / PostNU7HalvingInterval)");
+    NSM_LN2_SCALED / POST_NU7_HALVING_INTERVAL(PRE_BLOSSOM_HALVING_INTERVAL) == 1375,
+    "the Mainnet and Testnet ZIP 237 BLOCK_SUBSIDY_FRACTION numerator is 1,375");
+static_assert(
+    NSM_LN2_SCALED / POST_NU7_HALVING_INTERVAL(PRE_BLOSSOM_REGTEST_HALVING_INTERVAL) == 8022777,
+    "the Regtest ZIP 237 BLOCK_SUBSIDY_FRACTION numerator is 8,022,777");
 
 /**
  * Parameters that influence chain consensus.
@@ -473,8 +490,22 @@ struct Params {
     bool IsNSMReissuanceActive(int nHeight) const;
 
     /**
+     * The numerator of ZIP 237 BLOCK_SUBSIDY_FRACTION on this network:
+     * floor(LN2_SCALED / PostNU7HalvingInterval). Zakura derives it the same way
+     * (`block_subsidy_fraction_numerator`, zakura-chain/src/parameters/network/subsidy.rs).
+     */
+    int64_t NSMBlockSubsidyFractionNumerator() const;
+
+    /**
+     * ceil(BLOCK_SUBSIDY_FRACTION * balance), the ZIP 237 reissuance bonus for an NSM value
+     * balance, whether or not reissuance is active. Zakura's `reissuance_bonus` is the same
+     * ungated function; AdditionalBlockSubsidy gates it on the reissuance height.
+     */
+    CAmount NSMReissuanceBonus(CAmount nsmValueBalance) const;
+
+    /**
      * ZIP 237 AdditionalBlockSubsidy(nHeight) given NSMValueBalance(nHeight - 1):
-     * ceil(BLOCK_SUBSIDY_FRACTION * balance) once reissuance is active, otherwise zero.
+     * NSMReissuanceBonus(balance) once reissuance is active, otherwise zero.
      */
     CAmount AdditionalBlockSubsidy(int nHeight, CAmount parentNSMValueBalance) const;
 
@@ -497,7 +528,22 @@ struct Params {
         const KeyConstants& keyConstants,
         FundingStreamIndex idx,
         int startHeight,
-        int endHeight);
+        int endHeight,
+        uint32_t lockboxId = Lockbox::DEFERRED_POOL);
+
+    /**
+     * Adds the ZIP 214 Revision 2 Zcash Community Grants stream `FS_FPF_ZCG_H3` over
+     * [startHeight, endHeight), with ZIP 1018 applied: from NU8 activation A, the stream
+     * ends at A, and `FS_FDLDF_H3` pays the same share to the FDLDF lockbox until
+     * endHeight (E, the third halving). Without NU8, or with A at or after E, nothing
+     * changes. As in Zakura's `FundingStreams::with_fdldf_split`, A at or before
+     * startHeight sends the whole range to FDLDF. Call it after the upgrade heights are set.
+     */
+    void AddZIP1018GrantsStreams(
+        const KeyConstants& keyConstants,
+        int startHeight,
+        int endHeight,
+        const std::vector<std::string>& grantsAddresses);
 
     std::optional<OnetimeLockboxDisbursement> vOnetimeLockboxDisbursements[MAX_ONETIME_LOCKBOX_DISBURSEMENTS];
 
@@ -528,17 +574,18 @@ struct Params {
     std::vector<std::pair<FSInfo, FundingStream>> GetActiveFundingStreams(int nHeight) const;
 
     /**
-     * Returns the vector of active funding stream elements as of the given height.
+     * Returns the vector of active funding stream elements as of the given height, with
+     * values taken from `GetBlockSubsidy`. Once ZIP 237 reissuance is active, that
+     * leaves out the reissuance bonus, so consensus code passes the block subsidy instead.
      */
     std::set<FundingStreamElement> GetActiveFundingStreamElements(int nHeight) const;
 
     /**
      * Returns the active funding stream elements at the given height, with
-     * values determined based upon the specified block subsidy amount. This
-     * should always be set to the value returned by `GetBlockSubsidy` for the
-     * given height; it is passed explicitly rather than derived internally
-     * as many call sites will have already called `GetBlockSubsidy` directly
-     * for other purposes.
+     * values determined based upon the specified block subsidy amount: the
+     * value returned by `GetBlockSubsidy` for the given height, plus the
+     * ZIP 237 `AdditionalBlockSubsidy` once reissuance is active. As in Zakura's
+     * `funding_stream_values`, each stream takes its share of that sum.
      */
     std::set<FundingStreamElement> GetActiveFundingStreamElements(
         int nHeight,

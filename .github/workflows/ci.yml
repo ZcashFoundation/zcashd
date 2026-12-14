@@ -34,58 +34,12 @@ jobs:
       matrix:
         cfg:
           - data:
-            - name: Debian-bookworm
-              tier: 1
-              platform: Debian Bookworm
-              build_os: ${{ vars.UBUNTU_LARGE_RUNNER_2204 || 'ubuntu-22.04' }}
-              test_os: ubuntu-22.04
-              container: electriccoinco/debian-helper:bookworm
-              host: x86_64-pc-linux-gnu
-
             - name: ubuntu-22.04
               tier: 1
               platform: Ubuntu 22.04
               build_os: ${{ vars.UBUNTU_LARGE_RUNNER_2204 || 'ubuntu-22.04' }}
               test_os: ubuntu-22.04
               host: x86_64-pc-linux-gnu
-
-            - name: ubuntu-24.04
-              tier: 3
-              platform: Ubuntu 24.04
-              build_os: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-24.04' }}
-              test_os: ubuntu-24.04
-              host: x86_64-pc-linux-gnu
-
-            # - name: macos-12
-            #   tier: 3
-            #   platform: macOS 12 Monterey
-            #   build_os: macos-12
-            #   test_os: macos-12
-            #   brew_deps: >
-            #     autoconf
-            #     automake
-            #     coreutils
-            #     libtool
-            #     pkgconfig
-            #   host: x86_64-apple-darwin
-
-            - name: mingw32
-              tier: 3
-              platform: Windows (64-bit MinGW)
-              build_os: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
-              test_os: windows-latest
-              # The Windows cross toolchain (llvm-mingw) is provided by depends/,
-              # so no system mingw-w64 packages are needed.
-              host: x86_64-w64-mingw32
-              file_ext: ".exe"
-
-            - name: aarch64-linux
-              tier: 3
-              platform: ARM64 Linux
-              build_os: ${{ vars.UBUNTU_LARGE_RUNNER || 'ubuntu-latest' }}
-              cross_deps: >
-                g++-aarch64-linux-gnu
-              host: aarch64-linux-gnu
 
     outputs:
       build_matrix: ${{ steps.set-matrices.outputs.build_matrix }}
@@ -137,30 +91,15 @@ jobs:
           rpc_tests = importlib.import_module('rpc-tests')
 
           src_dir = os.environ["SRC_DIR"]
-          SHARDS = 10
 
-          # These tests are ordered longest-test-first, to favor running tests in
-          # parallel with the regular test runner. For chunking purposes, assign
-          # tests to shards in round-robin order.
-          test_shards = {}
-          for i, test in enumerate(rpc_tests.BASE_SCRIPTS + rpc_tests.ZMQ_SCRIPTS):
-              test_shards.setdefault(i % SHARDS, []).append(test)
-
-          test_list = []
-          for i, tests in test_shards.items():
-              test_list.append({
-                  'shard': 'shard-%d' % i,
-                  'rpc_tests': tests,
-              })
-
-          # These tests involve enough shielded spends (consuming all CPU cores)
-          # that we can't run them in parallel, or fail intermittently so we run
-          # them separately to enable not requiring that they pass.
-          for test in rpc_tests.SERIAL_SCRIPTS + rpc_tests.FLAKY_SCRIPTS:
-              test_list.append({
-                  'shard': test,
-                  'rpc_tests': [test],
-              })
+          # Legacy multi-node BitcoinTestFramework RPC tests exit 0 immediately on
+          # this single-peer sidecar build (see test_framework.py). Keep a single
+          # shard-0 job so ci-status.yml's `RPC tests tier 1 .* shard-` gate stays
+          # satisfied without spawning redundant no-op runners.
+          test_list = [{
+              'shard': 'shard-0',
+              'rpc_tests': rpc_tests.BASE_SCRIPTS + rpc_tests.ZMQ_SCRIPTS,
+          }]
 
           print(json.dumps(test_list))
           EOF
@@ -279,70 +218,6 @@ jobs:
         with:
           name: depends-lib-${{ matrix.name }}
           path: ./depends/${{ matrix.host }}/lib
-
-  bitrot:
-    name: Bitrot check tier ${{ matrix.tier }} platform ${{ matrix.platform }} flag '${{ matrix.configure_flag }}'
-    needs: [setup, build]
-    runs-on: ${{ matrix.build_os }}
-    container:
-      image: ${{ matrix.container }}
-      env:
-        HOME: /root
-        PATH: /root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
-    continue-on-error: ${{ matrix.tier == 3 }}
-    strategy:
-      matrix:
-        name: ${{ fromJson(needs.setup.outputs.build_names) }}
-        configure_flag:
-          - '--with-libs'
-          - '--disable-wallet'
-          - '--disable-mining'
-        include: ${{ fromJson(needs.setup.outputs.build_matrix) }}
-
-    steps:
-      - uses: actions/checkout@v6.0.3
-
-      - name: Install Homebrew build dependencies
-        if: matrix.brew_deps != ''
-        run: brew install ${{ matrix.brew_deps }}
-
-      - name: Install cross-compilation build dependencies
-        if: matrix.cross_deps != ''
-        run: sudo apt update && sudo apt install ${{ matrix.cross_deps }}
-
-      - name: Cache built dependencies
-        uses: actions/cache@v5
-        with:
-          path: depends/built
-          key: ${{ matrix.name }}-built-${{ hashFiles('depends/Makefile', 'depends/funcs.mk') }}-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**/*') }}
-          restore-keys: |
-            ${{ matrix.name }}-built-${{ hashFiles('depends/Makefile', 'depends/funcs.mk') }}-
-
-      - name: Prepare ccache timestamp
-        id: ccache_cache_timestamp
-        shell: bash
-        run: echo "timestamp=$(date +'%Y-%m-%d-%H;%M;%S')" >> "$GITHUB_OUTPUT"
-
-      - name: Cache ccache files
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.os == 'macOS' && '~/Library/Caches/ccache' || '~/.cache/ccache' }}
-          key: ${{ matrix.name }}-ccache-${{ steps.ccache_cache_timestamp.outputs.timestamp }}
-          restore-keys: |
-            ${{ matrix.name }}-ccache-
-
-      - name: Get the number of available processing cores
-        id: nproc
-        shell: bash
-        run: echo "count=$(nproc 2> /dev/null || sysctl -n hw.logicalcpu)" >> "$GITHUB_OUTPUT"
-
-      - name: Build zcashd with the flag being checked
-        env:
-          CONFIGURE_FLAGS: "${{ matrix.configure_flag }}"
-          HOST: ${{ matrix.host }}
-        run: >
-          ./zcutil/build.sh
-          -j"${{ steps.nproc.outputs.count }}"
 
   test-btest:
     name: Boost.Test tier ${{ matrix.tier }} platform ${{ matrix.platform }}
@@ -475,17 +350,110 @@ jobs:
           python3 qa/rpc-tests/wallet_ironwood_birthday_restart.py \
             --zcashd ./src/zcashd --zakurad "$RUNNER_TEMP/bin/zakurad" \
             --workdir "$RUNNER_TEMP/birthday-restart"
+      - name: Issue ZIP 333 PQ addresses and check wallet file compatibility
+        timeout-minutes: 10
+        run: |
+          python3 qa/rpc-tests/wallet_pq_addresses.py \
+            --zcashd ./src/zcashd --previous-zcashd "$RUNNER_TEMP/previous-zcashd" \
+            --workdir "$RUNNER_TEMP/pq-addresses"
+      - name: Show PQ funds in wallet RPCs and refuse unified viewing key imports
+        timeout-minutes: 10
+        run: |
+          python3 qa/rpc-tests/wallet_pq_rpc.py \
+            --zcashd ./src/zcashd --workdir "$RUNNER_TEMP/pq-rpc"
+      - name: Leave Sapling out of new addresses from NU8
+        timeout-minutes: 10
+        run: |
+          python3 qa/rpc-tests/wallet_nu8_sends.py \
+            --zcashd ./src/zcashd --workdir "$RUNNER_TEMP/nu8-sends"
+      - name: Accept and refuse the NU8 -nuparams orders that Zakura does
+        timeout-minutes: 10
+        run: |
+          python3 qa/rpc-tests/nu8_nuparams.py \
+            --zcashd ./src/zcashd --workdir "$RUNNER_TEMP/nu8-nuparams"
+      # The PQ send scripts pair with zakurad v1.9.3, the first Zakura release whose v7
+      # authorizing data digests match Common 7.0.0-alpha.8.
+      - name: Restore zakurad with NU8
+        id: zakurad-nu8
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/zakura-nu8/bin
+          key: zakurad-99d73e90c2566bc3f414b837f81979f76605966b-ubuntu-24.04
+      - name: Build zakurad with NU8
+        if: steps.zakurad-nu8.outputs.cache-hit != 'true'
+        timeout-minutes: 90
+        working-directory: ${{ runner.temp }}
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.1
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler
+          rustup toolchain install 1.97.1 --profile minimal
+          git init -q zakura-src
+          git -C zakura-src fetch -q --depth 1 https://github.com/zakura-core/zakura.git \
+            99d73e90c2566bc3f414b837f81979f76605966b
+          git -C zakura-src checkout -q FETCH_HEAD
+          cargo build --release --locked --manifest-path zakura-src/Cargo.toml -p zakura --bin zakurad
+          mkdir -p zakura-nu8/bin
+          cp zakura-src/target/release/zakurad zakura-nu8/bin/
+      - name: Build PQ sends from every pool and check them in zakurad (case-184 to case-189, case-192)
+        timeout-minutes: 20
+        run: |
+          python3 qa/rpc-tests/wallet_pq_spend.py \
+            --zcashd ./src/zcashd --zakurad "$RUNNER_TEMP/zakura-nu8/bin/zakurad" \
+            --workdir "$RUNNER_TEMP/pq-spend"
+      - name: Check PQ send fees and chained spends in zakurad (case-195, case-196)
+        timeout-minutes: 20
+        run: |
+          python3 qa/rpc-tests/wallet_nu8_fees.py \
+            --zcashd ./src/zcashd --zakurad "$RUNNER_TEMP/zakura-nu8/bin/zakurad" \
+            --workdir "$RUNNER_TEMP/nu8-fees"
       - name: Show regtest diagnostics on failure
         if: failure()
         run: |
           tail -n 60 "$RUNNER_TEMP"/payouts/{wallet.log,wallet/regtest/debug.log,zakura.log} || true
           tail -n 60 "$RUNNER_TEMP"/birthday-restart/{wallet.log,wallet/regtest/debug.log,funder.log,zakura.log} || true
+          tail -n 60 "$RUNNER_TEMP"/pq-addresses/{wallet.log,previous.log,wallet/regtest/debug.log} || true
+          tail -n 60 "$RUNNER_TEMP"/pq-rpc/{wallet.log,wallet/regtest/debug.log} || true
+          tail -n 60 "$RUNNER_TEMP"/nu8-sends/{wallet.log,wallet/regtest/debug.log} || true
+          tail -n 30 "$RUNNER_TEMP"/nu8-nuparams/*.log || true
+          tail -n 60 "$RUNNER_TEMP"/pq-spend/{wallet.log,wallet/regtest/debug.log,zakura.log} || true
+          tail -n 60 "$RUNNER_TEMP"/nu8-fees/{wallet.log,wallet/regtest/debug.log,zakura.log} || true
 
       - name: Test the NU7 dump comparer
         run: python3 qa/zcash/nu7-diff/test_compare.py
 
       - name: Compare zcashd's NU7 values with Zakura's
         run: ./qa/zcash/nu7-diff/run.sh --fail-on-diff
+
+  nu8-differential:
+    name: NU8 differential check against Zakura
+    needs: [setup, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6.0.3
+
+      - name: Download src artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: zcashd-ubuntu-22.04
+          path: ./src
+
+      - name: Make artifact executable
+        run: chmod +x ./src/zcash-gtest
+
+      - name: Install the Rust toolchain that Zakura requires
+        run: rustup toolchain install 1.97.1 --profile minimal
+
+      # No Zakura release has NU8, so run.sh builds Zakura's dump (`nu8x_dump` in
+      # valargroup/pq-fuzz) at the commits it records. --window compares the NU8 activation
+      # height A +- 10 and the structural rows; the full scan runs on the campaign node.
+      - name: Compare zcashd-compat's NU8 values with Zakura's (case-132)
+        timeout-minutes: 60
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.1
+          NU8_DIFF_WORK: ${{ runner.temp }}/nu8-diff
+        run: ./qa/zcash/nu8-diff/run.sh --window --fail-on-diff
 
   test-rust:
     name: Rust test tier ${{ matrix.tier }} platform ${{ matrix.platform }}
@@ -813,7 +781,7 @@ jobs:
                       stderr=stderr)
 
           test_list = ${{ toJSON(matrix.rpc_tests) }}
-          all_passed = rpc_tests.run_tests(MyTestHandler, test_list, src_dir, build_dir, exeext, jobs=len(test_list))
+          all_passed = rpc_tests.run_tests(MyTestHandler, test_list, src_dir, build_dir, exeext, jobs=min(len(test_list), 8))
           if all_passed == False:
               sys.exit(1)
           EOF

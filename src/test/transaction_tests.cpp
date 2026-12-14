@@ -813,8 +813,8 @@ BOOST_AUTO_TEST_CASE(test_IsStandardVersionNU6_3)
 
     CMutableTransaction t;
     t.fOverwintered = true;
-    t.nVersionGroupId = ZIP248_VERSION_GROUP_ID;
-    t.nVersion = ZIP248_TX_VERSION;
+    t.nVersionGroupId = V6_VERSION_GROUP_ID;
+    t.nVersion = V6_TX_VERSION;
     t.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU6_3].nBranchId;
     t.vin.resize(1);
     t.vin[0].scriptSig << std::vector<unsigned char>(65, 0);
@@ -833,6 +833,71 @@ BOOST_AUTO_TEST_CASE(test_IsStandardVersionNU6_3)
     t.nVersion = ZIP225_TX_VERSION;
     BOOST_CHECK(IsStandardTx(t, reason, Params(), 199));
     BOOST_CHECK(IsStandardTx(t, reason, Params(), 200));
+}
+
+BOOST_AUTO_TEST_CASE(test_IsStandardVersionNU8)
+{
+    RegtestActivateNU8(false, 200);
+    // Restore the parameters even if a check throws, so later tests are unaffected.
+    struct Deactivate {
+        ~Deactivate() { RegtestDeactivateNU8(); }
+    } deactivate;
+
+    const CScript scriptSig = CScript() << std::vector<unsigned char>(65, 0);
+    const CScript scriptPubKey = GetScriptForDestination(CKey::TestOnlyRandomKey(true).GetPubKey().GetID());
+    const std::vector<uint8_t> sigBytes(scriptSig.begin(), scriptSig.end());
+    const std::vector<uint8_t> spkBytes(scriptPubKey.begin(), scriptPubKey.end());
+
+    auto builder = v7_test::new_builder();
+    builder->set_header(NetworkUpgradeInfo[Consensus::UPGRADE_NU8].nBranchId, 0);
+    builder->add_legacy_input(std::array<uint8_t, 32>{1}, 0, {sigBytes.data(), sigBytes.size()}, 0xffffffff, 90 * CENT);
+    builder->add_legacy_output(90 * CENT, {spkBytes.data(), spkBytes.size()});
+    const auto v7Bytes = builder->build();
+    CDataStream ss(
+        reinterpret_cast<const char*>(v7Bytes.data()),
+        reinterpret_cast<const char*>(v7Bytes.data() + v7Bytes.size()),
+        SER_NETWORK, PROTOCOL_VERSION);
+    CTransaction v7Tx;
+    ss >> v7Tx;
+    BOOST_REQUIRE(v7Tx.IsV7());
+
+    string reason;
+    // v7 transactions are non-standard before NU8 and standard from it.
+    BOOST_CHECK(!IsStandardTx(v7Tx, reason, Params(), 199));
+    BOOST_CHECK_EQUAL(reason, "nu6.3-version");
+    BOOST_CHECK(IsStandardTx(v7Tx, reason, Params(), 200));
+
+    // v6 and v5 transactions stay standard across NU8.
+    CMutableTransaction t;
+    t.fOverwintered = true;
+    t.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU8].nBranchId;
+    t.vin.resize(1);
+    t.vin[0].scriptSig = scriptSig;
+    t.vout.resize(1);
+    t.vout[0].nValue = 90 * CENT;
+    t.vout[0].scriptPubKey = scriptPubKey;
+
+    t.nVersionGroupId = V6_VERSION_GROUP_ID;
+    t.nVersion = V6_TX_VERSION;
+    BOOST_CHECK(IsStandardTx(t, reason, Params(), 199));
+    BOOST_CHECK(IsStandardTx(t, reason, Params(), 200));
+
+    t.nVersionGroupId = ZIP225_VERSION_GROUP_ID;
+    t.nVersion = ZIP225_TX_VERSION;
+    BOOST_CHECK(IsStandardTx(t, reason, Params(), 199));
+    BOOST_CHECK(IsStandardTx(t, reason, Params(), 200));
+
+    // v4 transactions are non-standard from NU8 (deprecated from NU7 per ZIP 2003).
+    t.nVersionGroupId = SAPLING_VERSION_GROUP_ID;
+    t.nVersion = SAPLING_TX_VERSION;
+    BOOST_CHECK(IsStandardTx(t, reason, Params(), 199));
+    BOOST_CHECK(!IsStandardTx(t, reason, Params(), 200));
+    BOOST_CHECK_EQUAL(reason, "nu8-version");
+
+    // Versions above v7 are non-standard at NU8.
+    t.nVersion = V7_TX_VERSION + 1;
+    BOOST_CHECK(!IsStandardTx(UNSAFE_CTransaction(t), reason, Params(), 200));
+    BOOST_CHECK_EQUAL(reason, "nu8-version");
 }
 
 BOOST_AUTO_TEST_CASE(TxV5)

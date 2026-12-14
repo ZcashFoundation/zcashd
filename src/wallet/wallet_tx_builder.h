@@ -67,6 +67,12 @@ public:
 
 typedef std::pair<libzcash::PaymentAddress, std::optional<Memo>> NetAmountRecipient;
 
+/** The script length of an input that spends a single-key Bonsai coin: 7,858 bytes. */
+size_t PqSingleKeyScriptSize();
+
+/** The ZIP 317 size of an input that spends a single-key Bonsai coin: 7,903 bytes. */
+size_t PqSingleKeyInputSize();
+
 typedef std::variant<
     std::vector<Payment>,
     NetAmountRecipient> Recipients;
@@ -102,6 +108,12 @@ public:
             [&](const libzcash::OrchardRawAddress& addr) {
                 orchard_outputs_total += payment.amount;
                 recipientPools.insert(OutputPool::Orchard);
+            },
+            // ZIP 316 counts a PQ receiver as transparent: a payment to it reveals the
+            // recipient and the amount.
+            [&](const libzcash::PqTransparentReceiver& addr) {
+                t_outputs_total += payment.amount;
+                recipientPools.insert(OutputPool::Transparent);
             }
         });
         payments.push_back(payment);
@@ -121,6 +133,16 @@ public:
 
     bool HasOrchardRecipient() const {
         return recipientPools.count(OutputPool::Orchard) > 0;
+    }
+
+    /** Returns true if a payment, change included, goes to a PQ receiver. */
+    bool HasPqRecipient() const {
+        for (const auto& payment : payments) {
+            if (std::holds_alternative<libzcash::PqTransparentReceiver>(payment.address)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     const std::vector<ResolvedPayment>& GetResolvedPayments() const {
@@ -165,6 +187,8 @@ private:
     //       preparation and the time of approval.
     int anchorHeight;
     bool useIronwood;
+    //! Makes the v7 build deterministic; set only by `BuildWalletTransactionForFuzz`.
+    std::optional<std::array<uint8_t, 32>> v7RngSeed;
 
 public:
     TransactionEffects(
@@ -226,6 +250,23 @@ public:
             const CWallet& wallet,
             const CChain& chain,
             const TransactionStrategy& strategy) const;
+
+    /** Seeds the randomness of a v7 build, so one request gives one transaction. */
+    void SetV7RngSeed(const std::array<uint8_t, 32>& seed) {
+        v7RngSeed = seed;
+    }
+
+    /** Returns true if the transaction has a PQ input or a PQ output, so it is v7 (wd-9). */
+    bool HasPqPart() const {
+        return spendable.HasPqInputs() || payments.HasPqRecipient();
+    }
+
+private:
+    /** Builds the v7 transaction through Common's `Builder` (`wallet_v7_builder.rs`). */
+    TransactionBuilderResult BuildV7(
+            const CChainParams& params,
+            const CWallet& wallet,
+            const CChain& chain) const;
 };
 
 enum class AddressResolutionError {
@@ -247,6 +288,8 @@ enum class AddressResolutionError {
     //! Requested `PrivacyPolicy` doesn’t include `AllowRevealedAmounts`, but we are trying to pay a
     //! UA where we don’t have enough funds in any single pool that it has a receiver for
     RevealingReceiverAmountsNotAllowed,
+    //! The recipient Unified Address carries an Address Expiry Height or Time
+    ExpiringAddressNotSupported,
 };
 
 /// Phantom change is change that appears to exist until we add the output for it, at which point it
@@ -363,8 +406,10 @@ bool SelectsOnlyTransparent(const ZTXOSelector& selector);
  * True for a single payment to a Unified Address whose Orchard receiver belongs to this wallet.
  * From NU6.3, sent from transparent funds, this is the one z_sendmany shape that funds an
  * Ironwood receiver: one Ironwood output, with any change transparent. Pool sweepers use it in
- * place of z_shieldcoinbase. Like z_shieldcoinbase, Ironwood outputs go only to the wallet's own
- * addresses; another wallet's Unified Address keeps using its Sapling receiver.
+ * place of z_shieldcoinbase. Like z_shieldcoinbase, Ironwood outputs from legacy funds go only to
+ * the wallet's own addresses; another wallet's Unified Address keeps using its Sapling receiver.
+ * From NU8, a send from PQ coins alone pays any Orchard receiver into Ironwood, as Zakura's
+ * wallet does (iw6-2).
  */
 bool IsIronwoodSweepPayment(const CWallet& wallet, const std::vector<Payment>& payments);
 
@@ -388,6 +433,46 @@ public:
         actions(actions), limit(limit), ironwood(ironwood) { }
 };
 
+/// Why the wallet refuses a transaction with a PQ part.
+enum class PqSendError {
+    //! NU8 is not active at the next height, so no transaction may have a PQ part.
+    BeforeNU8,
+    //! The PQ receiver names a signature scheme the wallet does not know.
+    UnknownScheme,
+    //! The payment to a PQ receiver is below `PQ_WALLET_DUST_LIMIT` (wd-12).
+    PaymentBelowDust,
+    //! Outside Regtest, a PQ coinbase coin pays only shielded outputs (wd-18).
+    CoinbaseToTransparent,
+    //! The v7 builder spends no Sprout notes and no Orchard notes from before NU6.3.
+    UnsupportedPool,
+};
+
+/// Error when the transaction would be larger than Zakura's mempool admits (D-14).
+class TransactionTooLargeError {
+public:
+    size_t size;
+    size_t limit;
+
+    TransactionTooLargeError(size_t size, size_t limit): size(size), limit(limit) { }
+};
+
+/// Error when the transaction would join a mempool dependency group that already holds
+/// `WALLET_MAX_PACKAGE_TRANSACTIONS` transactions, which Zakura refuses (D-14).
+class PackageLimitError {
+public:
+    size_t transactions;
+
+    PackageLimitError(size_t transactions): transactions(transactions) { }
+};
+
+/// Error when a transaction from NU8 would have a Sapling output, change included, and an
+/// input from outside the Sapling pool. ZIP 219 "Requirements for wallets and node
+/// software" forbids it even when the Sapling pool balance stays nonnegative.
+class Zip219SaplingOutputError {
+public:
+    Zip219SaplingOutputError() { }
+};
+
 typedef std::variant<
     AddressResolutionError,
     InvalidFundsError,
@@ -398,7 +483,11 @@ typedef std::variant<
     ExcessOrchardActionsError,
     IronwoodUnsupportedError,
     SproutUnsupportedError,
-    ExcessShieldedActionsError> InputSelectionError;
+    ExcessShieldedActionsError,
+    Zip219SaplingOutputError,
+    PqSendError,
+    TransactionTooLargeError,
+    PackageLimitError> InputSelectionError;
 
 class InputSelection {
 private:
@@ -436,7 +525,8 @@ private:
             const Payments& resolvedPayments,
             const TransactionStrategy& strategy,
             bool afterNU5,
-            bool allowOrchard) const;
+            bool allowOrchard,
+            bool nu8Active) const;
 
     tl::expected<
         std::tuple<SpendableInputs, CAmount, std::optional<ChangeAddress>>,
@@ -451,6 +541,7 @@ private:
             Payments& resolved,
             bool afterNU5,
             bool allowOrchard,
+            bool nu8Active,
             uint32_t consensusBranchId) const;
 
     /**
@@ -468,6 +559,7 @@ private:
             const std::optional<CAmount>& fee,
             bool afterNU5,
             bool allowOrchard,
+            bool nu8Active,
             uint32_t consensusBranchId) const;
     /**
      * Compute the internal and external OVKs to use in transaction construction, given

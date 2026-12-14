@@ -22,22 +22,19 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-[[exemptions.addchain]]
-version = "0.3.0"
-criteria = "safe-to-deploy"
-notes = "Introduced by the Zakura Common 2.1.0 migration (ff/group 0.14, rand 0.10); retain this exact-version exemption pending dedicated review."
-
 [[exemptions.addr2line]]
 version = "0.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.aead]]
-version = "0.4.3"
+version = "0.6.1"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.aes]]
-version = "0.8.2"
+version = "0.9.4"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.ahash]]
 version = "0.8.12"
@@ -55,20 +52,12 @@ criteria = "safe-to-deploy"
 version = "0.7.7"
 criteria = "safe-to-deploy"
 
-[[exemptions.atomic-polyfill]]
-version = "1.0.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.backtrace]]
 version = "0.3.76"
-criteria = "safe-to-deploy"
-
-[[exemptions.base16ct]]
-version = "0.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.base64ct]]
@@ -84,16 +73,18 @@ version = "0.12.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.bip32]]
-version = "0.6.0-pre.1"
+version = "0.6.0"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.bitflags]]
 version = "2.13.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.bitvec]]
-version = "1.1.1"
+[[exemptions.blake2]]
+version = "0.10.6"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.blake2b_simd]]
 version = "1.0.4"
@@ -104,8 +95,9 @@ version = "1.0.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
-version = "0.11.0-rc.3"
+version = "0.12.2"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.bridgetree]]
 version = "0.7.1"
@@ -120,15 +112,12 @@ version = "1.12.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cbc]]
-version = "0.1.2"
+version = "0.2.1"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.cc]]
 version = "1.2.65"
-criteria = "safe-to-deploy"
-
-[[exemptions.chacha20]]
-version = "0.9.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.chacha20]]
@@ -137,16 +126,28 @@ criteria = "safe-to-deploy"
 notes = "Introduced by the Zakura Common 2.1.0 migration (rand 0.10). Audit hold, as in Zakura: the public RNG get_block_pos method subtracts the four-block buffer width without wrapping, so it panics in debug builds after set_block_pos(u64::MAX) plus one generated word. zcashd does not call it."
 
 [[exemptions.chacha20poly1305]]
-version = "0.9.0"
+version = "0.11.0"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
+[[exemptions.cipher]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.clearscreen]]
 version = "4.0.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.const-crc32-nostd]]
-version = "1.3.1"
+[[exemptions.cmov]]
+version = "0.5.4"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
+[[exemptions.const-hex]]
+version = "1.20.0"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.const-oid]]
 version = "0.9.6"
@@ -160,6 +161,11 @@ criteria = "safe-to-deploy"
 version = "0.1.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.cpubits]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
 [[exemptions.cpufeatures]]
 version = "0.2.13"
 criteria = "safe-to-deploy"
@@ -168,10 +174,6 @@ criteria = "safe-to-deploy"
 version = "0.3.1"
 criteria = "safe-to-deploy"
 notes = "Introduced by the Zakura Common 2.1.0 migration (ff/group 0.14, rand 0.10); retain this exact-version exemption pending dedicated review."
-
-[[exemptions.critical-section]]
-version = "1.2.0"
-criteria = "safe-to-deploy"
 
 [[exemptions.crossbeam-channel]]
 version = "0.5.6"
@@ -194,8 +196,14 @@ version = "0.1.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.crypto-common]]
-version = "0.2.0-rc.1"
+version = "0.2.2"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
+[[exemptions.ctutils]]
+version = "0.4.9"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.curve25519-dalek]]
 version = "4.1.0"
@@ -217,17 +225,14 @@ criteria = "safe-to-deploy"
 version = "1.0.194"
 criteria = "safe-to-deploy"
 
-[[exemptions.derive-getters]]
-version = "0.5.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.digest]]
 version = "0.9.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.digest]]
-version = "0.11.0-pre.9"
+version = "0.11.3"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.ed25519]]
 version = "2.2.1"
@@ -246,11 +251,6 @@ version = "0.14.0"
 criteria = "safe-to-deploy"
 notes = "Introduced by the Zakura Common 2.1.0 migration (ff/group 0.14, rand 0.10); retain this exact-version exemption pending dedicated review."
 
-[[exemptions.ff_derive]]
-version = "0.14.0"
-criteria = "safe-to-deploy"
-notes = "Introduced by the Zakura Common 2.1.0 migration (ff/group 0.14, rand 0.10); retain this exact-version exemption pending dedicated review."
-
 [[exemptions.find-msvc-tools]]
 version = "0.1.9"
 criteria = "safe-to-deploy"
@@ -260,20 +260,9 @@ version = "0.8.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.fpe]]
-version = "0.6.0"
+version = "0.7.0"
 criteria = "safe-to-deploy"
-
-[[exemptions.frost-core]]
-version = "3.0.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.frost-rerandomized]]
-version = "3.0.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.funty]]
-version = "2.0.0"
-criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.futures-channel]]
 version = "0.3.32"
@@ -323,16 +312,8 @@ criteria = "safe-to-deploy"
 version = "0.8.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.hash32]]
-version = "0.2.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.hashbrown]]
 version = "0.14.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.heapless]]
-version = "0.7.17"
 criteria = "safe-to-deploy"
 
 [[exemptions.hermit-abi]]
@@ -340,8 +321,9 @@ version = "0.3.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.hmac]]
-version = "0.13.0-pre.4"
+version = "0.13.0"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.home]]
 version = "0.5.12"
@@ -356,8 +338,9 @@ version = "1.10.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.hybrid-array]]
-version = "0.2.3"
+version = "0.4.16"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.hyper]]
 version = "0.14.30"
@@ -367,12 +350,13 @@ criteria = "safe-to-deploy"
 version = "1.8.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.inout]]
+version = "0.2.6"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
 [[exemptions.ipnet]]
 version = "2.12.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.itertools]]
-version = "0.10.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.itoa]]
@@ -397,14 +381,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.linux-raw-sys]]
 version = "0.12.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.litrs]]
-version = "1.0.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.lock_api]]
-version = "0.4.14"
 criteria = "safe-to-deploy"
 
 [[exemptions.mach2]]
@@ -448,8 +424,9 @@ version = "0.31.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.num-bigint]]
-version = "0.4.6"
+version = "0.5.1"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.num_cpus]]
 version = "1.13.1"
@@ -496,8 +473,9 @@ version = "0.10.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.poly1305]]
-version = "0.7.2"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.portable-atomic]]
 version = "1.13.1"
@@ -510,6 +488,11 @@ criteria = "safe-to-deploy"
 [[exemptions.primitive-types]]
 version = "0.12.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.proc-macro-crate]]
+version = "3.5.0"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.proptest]]
 version = "1.6.0"
@@ -535,14 +518,25 @@ criteria = "safe-to-deploy"
 version = "6.0.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.radium]]
-version = "0.7.0"
+[[exemptions.rand]]
+version = "0.9.5"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.rand]]
 version = "0.10.3"
 criteria = "safe-to-deploy"
 notes = "Introduced by the Zakura Common 2.1.0 migration (ff/group 0.14, rand 0.10); retain this exact-version exemption pending dedicated review."
+
+[[exemptions.rand_chacha]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
+[[exemptions.rand_core]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.rand_core]]
 version = "0.10.1"
@@ -570,8 +564,9 @@ version = "0.1.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.ripemd]]
-version = "0.2.0-pre.4"
+version = "0.2.0"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.rustc-demangle]]
 version = "0.1.27"
@@ -585,33 +580,28 @@ criteria = "safe-to-deploy"
 version = "0.3.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.scopeguard]]
-version = "1.1.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.scratch]]
 version = "1.0.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.secp256k1]]
-version = "0.29.1"
+version = "0.33.1"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.secp256k1-sys]]
-version = "0.10.1"
+version = "0.14.1"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.secrecy]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.serdect]]
-version = "0.2.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.sha2]]
-version = "0.11.0-pre.4"
+version = "0.11.3"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.siphasher]]
 version = "1.0.3"
@@ -633,16 +623,8 @@ criteria = "safe-to-deploy"
 version = "0.6.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.spin]]
-version = "0.9.8"
-criteria = "safe-to-deploy"
-
 [[exemptions.spki]]
 version = "0.7.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.stable_deref_trait]]
-version = "1.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.symlink]]
@@ -693,6 +675,21 @@ criteria = "safe-to-deploy"
 version = "1.52.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.toml_datetime]]
+version = "1.1.3+spec-1.1.0"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
+[[exemptions.toml_edit]]
+version = "0.25.21+spec-1.1.0"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
+[[exemptions.toml_parser]]
+version = "1.1.7+spec-1.1.0"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+
 [[exemptions.tower-service]]
 version = "0.3.3"
 criteria = "safe-to-deploy"
@@ -728,6 +725,11 @@ criteria = "safe-to-deploy"
 [[exemptions.unicode-ident]]
 version = "1.0.24"
 criteria = "safe-to-deploy"
+
+[[exemptions.universal-hash]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.version_check]]
 version = "0.9.5"
@@ -781,125 +783,167 @@ criteria = "safe-to-deploy"
 version = "0.4.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.wyz]]
-version = "0.5.0"
+[[exemptions.winnow]]
+version = "1.0.5"
 criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
 
 [[exemptions.xdg]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zakura-address]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-bellman]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-bento]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-bento-core]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-bento-macros]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-bls12-381]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-equihash]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-halo2-gadgets]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
-
-[[exemptions.zakura-halo2-legacy-pdqsort]]
-version = "2.2.0"
-criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-halo2-poseidon]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-halo2-proofs]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-jubjub]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-note-encryption]]
+version = "7.0.0-alpha.8"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-orchard]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-orchard-legacy]]
+version = "7.0.0-alpha.8"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-pairing]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-pasta-curves]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-primitives]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-proofs]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-protocol]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-reddsa]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-redjubjub]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-sapling-crypto]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-sensei]]
+version = "0.2.0-rc.1"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-sensei-artifacts]]
+version = "0.3.0-rc.1"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-sensei-macros]]
+version = "0.1.2-rc.1"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-sensei-shared]]
+version = "0.3.0-rc.1"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-sinsemilla]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-transparent]]
-version = "2.2.0"
+version = "7.0.0-alpha.8"
 criteria = "safe-to-deploy"
-notes = "Coordinated Zakura Common 2.2.0 release, the same crates Zakura pins; retain this exact-version exemption pending direct package audit."
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-udon]]
+version = "0.4.0-rc.1"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+
+[[exemptions.zakura-zcash-script]]
+version = "0.0.4-alpha.8"
+criteria = "safe-to-deploy"
+notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zcash_history]]
 version = "0.5.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.zcash_note_encryption]]
-version = "0.4.2"
-criteria = "safe-to-deploy"
-notes = "Introduced by the Zakura Common 2.1.0 migration (ff/group 0.14, rand 0.10); retain this exact-version exemption pending dedicated review."
-
-[[exemptions.zcash_script]]
-version = "0.4.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.zerocopy]]
@@ -917,3 +961,8 @@ criteria = "safe-to-deploy"
 [[exemptions.zeroize_derive]]
 version = "1.5.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.zpq-blake2-160]]
+version = "0.4.0-rc.2"
+criteria = "safe-to-deploy"
+notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."

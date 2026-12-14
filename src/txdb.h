@@ -11,6 +11,7 @@
 #include "dbwrapper.h"
 #include "chain.h"
 
+#include <array>
 #include <map>
 #include <string>
 #include <utility>
@@ -33,10 +34,14 @@ struct CTimestampIndexKey;
 struct CTimestampIndexIteratorKey;
 struct CTimestampBlockIndexKey;
 struct CTimestampBlockIndexValue;
+struct CPqAddressUnspentKey;
+struct CPqAddressIndexKey;
 
 typedef std::pair<CAddressUnspentKey, CAddressUnspentValue> CAddressUnspentDbEntry;
 typedef std::pair<CAddressIndexKey, CAmount> CAddressIndexDbEntry;
 typedef std::pair<CSpentIndexKey, CSpentIndexValue> CSpentIndexDbEntry;
+typedef std::pair<CPqAddressUnspentKey, CAddressUnspentValue> CPqAddressUnspentDbEntry;
+typedef std::pair<CPqAddressIndexKey, CAmount> CPqAddressIndexDbEntry;
 // END insightexplorer
 
 class uint256;
@@ -145,6 +150,12 @@ public:
     bool WriteAddressIndex(const std::vector<CAddressIndexDbEntry> &vect);
     bool EraseAddressIndex(const std::vector<CAddressIndexDbEntry> &vect);
     bool ReadAddressIndex(uint160 addressHash, int type, std::vector<CAddressIndexDbEntry> &addressIndex, int start = 0, int end = 0);
+    // PQ address index (nu8-338), keyed on a PQ coin's 34-byte lookup key.
+    bool UpdatePqAddressUnspentIndex(const std::vector<CPqAddressUnspentDbEntry> &vect);
+    bool ReadPqAddressUnspentIndex(const std::array<unsigned char, 34>& key, std::vector<CPqAddressUnspentDbEntry> &vect);
+    bool WritePqAddressIndex(const std::vector<CPqAddressIndexDbEntry> &vect);
+    bool ErasePqAddressIndex(const std::vector<CPqAddressIndexDbEntry> &vect);
+    bool ReadPqAddressIndex(const std::array<unsigned char, 34>& key, std::vector<CPqAddressIndexDbEntry> &vect, int start = 0, int end = 0);
     bool ReadSpentIndex(CSpentIndexKey &key, CSpentIndexValue &value) const;
     bool UpdateSpentIndex(const std::vector<CSpentIndexDbEntry> &vect);
     bool WriteTimestampIndex(const CTimestampIndexKey &timestampIndex);

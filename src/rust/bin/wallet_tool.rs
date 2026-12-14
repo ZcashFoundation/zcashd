@@ -139,7 +139,7 @@ pub fn main() {
         .with_env_filter(EnvFilter::try_new(&directive).unwrap_or_else(|_| {
             eprintln!(
                 "Warning: could not parse filter directive '{}'\nfrom the RUST_LOG environment variable; using 'error' instead.\n",
-                &directive
+                directive
             );
             EnvFilter::new("error")
         }))

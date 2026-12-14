@@ -27,6 +27,7 @@
  *
  * Serialized format:
  * - VARINT(nVersion)
+ * - VARINT(nLegacyOutputs), only when nVersion >= 7
  * - VARINT(nCode)
  * - unspentness bitvector, for vout[2] and further; least significant byte first
  * - the non-spent CTxOuts (via CTxOutCompressor)
@@ -73,6 +74,15 @@
  *              * 00: special txout type pay-to-pubkey-hash
  *              * 8c988f1a4a4de2161e0f50aac7f17e7f9555caa4: address uint160
  *  - height = 120891
+ *
+ * PQ coins (ZIP 248, NU8; decision D-10 representation A): a v7 transaction with n legacy
+ * outputs stores PQ output j at index n + j, as a CTxOut whose script is the 34 raw bytes
+ * `format || scheme || commitment`. nLegacyOutputs = n records where the PQ coins start,
+ * so the kind of a coin comes from its index, never from its script bytes. No coin of
+ * Mainnet or Testnet has nVersion >= 7 before NU8: every transaction there is overwintered
+ * with a version up to 6, or is a v1 or v2 Sprout transaction (Zakura parses no other
+ * non-overwintered version, zakura-chain/src/transaction/serialize.rs), so entries written
+ * before NU8 need no migration.
  */
 class CCoins
 {
@@ -90,11 +100,22 @@ public:
     //! as new tx version will probably only be introduced at certain heights
     int nVersion;
 
+    //! for nVersion >= 7, the number of legacy outputs: vout[nLegacyOutputs] and later are PQ
+    //! coins. 0 for earlier versions.
+    unsigned int nLegacyOutputs;
+
     void FromTx(const CTransaction &tx, int nHeightIn) {
         fCoinBase = tx.IsCoinBase();
-        vout = tx.vout;
+        std::vector<CTxOut> pqOutputs = tx.GetPqOutputs();
+        vout.clear();
+        vout.reserve(tx.vout.size() + pqOutputs.size());
+        vout.insert(vout.end(), tx.vout.begin(), tx.vout.end());
+        for (CTxOut& out : pqOutputs) {
+            vout.push_back(std::move(out));
+        }
         nHeight = nHeightIn;
         nVersion = tx.nVersion;
+        nLegacyOutputs = nVersion >= V7_TX_VERSION ? tx.vout.size() : 0;
         ClearUnspendable();
     }
 
@@ -108,10 +129,16 @@ public:
         std::vector<CTxOut>().swap(vout);
         nHeight = 0;
         nVersion = 0;
+        nLegacyOutputs = 0;
     }
 
     //! empty constructor
-    CCoins() : fCoinBase(false), vout(0), nHeight(0), nVersion(0) { }
+    CCoins() : fCoinBase(false), vout(0), nHeight(0), nVersion(0), nLegacyOutputs(0) { }
+
+    //! whether output nPos is a PQ coin rather than a legacy coin (ZIP 273 "Outpoints and coin kinds")
+    bool IsPqCoin(unsigned int nPos) const {
+        return nVersion >= V7_TX_VERSION && nPos >= nLegacyOutputs;
+    }
 
     //!remove spent outputs at the end of vout
     void Cleanup() {
@@ -121,10 +148,12 @@ public:
             std::vector<CTxOut>().swap(vout);
     }
 
+    //! remove legacy outputs whose script is unspendable. A PQ coin's script is not a
+    //! script, so this never removes a PQ coin, whatever its bytes.
     void ClearUnspendable() {
-        for (CTxOut &txout : vout) {
-            if (txout.scriptPubKey.IsUnspendable())
-                txout.SetNull();
+        for (unsigned int i = 0; i < vout.size(); i++) {
+            if (!IsPqCoin(i) && vout[i].scriptPubKey.IsUnspendable())
+                vout[i].SetNull();
         }
         Cleanup();
     }
@@ -134,6 +163,7 @@ public:
         to.vout.swap(vout);
         std::swap(to.nHeight, nHeight);
         std::swap(to.nVersion, nVersion);
+        std::swap(to.nLegacyOutputs, nLegacyOutputs);
     }
 
     //! equality test
@@ -144,6 +174,7 @@ public:
          return a.fCoinBase == b.fCoinBase &&
                 a.nHeight == b.nHeight &&
                 a.nVersion == b.nVersion &&
+                a.nLegacyOutputs == b.nLegacyOutputs &&
                 a.vout == b.vout;
     }
     friend bool operator!=(const CCoins &a, const CCoins &b) {
@@ -166,6 +197,9 @@ public:
         unsigned int nCode = 8*(nMaskCode - (fFirst || fSecond ? 0 : 1)) + (fCoinBase ? 1 : 0) + (fFirst ? 2 : 0) + (fSecond ? 4 : 0);
         // version
         ::Serialize(s, VARINT(this->nVersion));
+        if (nVersion >= V7_TX_VERSION) {
+            ::Serialize(s, VARINT(nLegacyOutputs));
+        }
         // header code
         ::Serialize(s, VARINT(nCode));
         // spentness bitmask
@@ -190,6 +224,10 @@ public:
         unsigned int nCode = 0;
         // version
         ::Unserialize(s, VARINT(this->nVersion));
+        nLegacyOutputs = 0;
+        if (nVersion >= V7_TX_VERSION) {
+            ::Unserialize(s, VARINT(nLegacyOutputs));
+        }
         // header code
         ::Unserialize(s, VARINT(nCode));
         fCoinBase = nCode & 1;
@@ -793,7 +831,7 @@ public:
      * Amount of coins coming in to a transaction
      *
      * @param[in] tx	transaction for which we are checking input total
-     * @return	Sum of value of all inputs (scriptSigs), JoinSplit vpub_new, and
+     * @return	Sum of value of all inputs (scriptSigs), legacy and PQ, JoinSplit vpub_new, and
      *          positive values of valueBalanceSapling, and valueBalanceOrchard.
      */
     CAmount GetValueIn(const CTransaction& tx) const;
@@ -802,17 +840,19 @@ public:
      * Amount of coins coming in to a transaction in the transparent inputs.
      *
      * @param[in] tx	transaction for which we are checking input total
-     * @return	Sum of value of all inputs (scriptSigs)
+     * @return	Sum of value of all inputs (scriptSigs), legacy and PQ
      */
     CAmount GetTransparentValueIn(const CTransaction& tx) const;
 
-    //! Check whether all prevouts of the transaction are present in the UTXO set represented by this view
+    //! Check whether all prevouts of the transaction, legacy and PQ, are present in the UTXO set represented by this view
     bool HaveInputs(const CTransaction& tx) const;
 
     //! Check whether all shielded spend requirements (anchors/nullifiers) are satisfied
     tl::expected<void, UnsatisfiedShieldedReq> CheckShieldedRequirements(const CTransaction& tx) const;
 
     const CTxOut &GetOutputFor(const CTxIn& input) const;
+    //! The coin at `prevout`, legacy or PQ, which must be available
+    const CTxOut &GetOutputFor(const COutPoint& prevout) const;
 
     friend class CCoinsModifier;
 

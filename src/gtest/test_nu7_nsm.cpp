@@ -34,9 +34,7 @@ static Consensus::Params WithNU7(const std::string& chain, int nu7Height)
 /** ceil(BLOCK_SUBSIDY_FRACTION * (MAX_MONEY - ScheduledIssuance(height - 1))), the reference payout. */
 static CAmount ReferencePayout(const Consensus::Params& params, int height)
 {
-    const CAmount reserve = MAX_MONEY - params.ScheduledIssuance(height - 1);
-    return (reserve * Consensus::NSM_BLOCK_SUBSIDY_FRACTION_NUMERATOR + Consensus::NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR - 1)
-        / Consensus::NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR;
+    return params.NSMReissuanceBonus(MAX_MONEY - params.ScheduledIssuance(height - 1));
 }
 
 TEST(NU7NSM, InitialBalancesMatchTheMeasuredIssuedSupply) {
@@ -184,7 +182,8 @@ TEST(NU7NSM, MinerFeeShare) {
 }
 
 TEST(NU7NSM, FundingStreamsEndBeforeReissuance) {
-    // init.cpp refuses to start if a funding stream is active once reissuance starts.
+    // On Mainnet and Testnet, the funding streams end before reissuance starts, so no
+    // stream takes a share of the reissuance bonus there.
     for (const auto& [chain, nu7] : std::vector<std::pair<std::string, int>>{
              {CBaseChainParams::MAIN, 3543000}, {CBaseChainParams::TESTNET, 4200000}}) {
         const auto chainparams = CreateChainParamsWithNU7ForTesting(chain, nu7);
