@@ -5,7 +5,7 @@ Notable changes
 ===============
 
 The sections below that are new since zebra-compat-v1.3.0 come from the
-upstream valargroup releases v1.3.1 to v1.3.6. Where they name a version from
+upstream valargroup releases v1.3.1 to v1.4.0. Where they name a version from
 v1.3.1 to v1.3.6, they mean one of those upstream releases, none of which was
 published as a zebra-compat release.
 
@@ -61,8 +61,9 @@ NU8 consensus support on Mainnet and Testnet
 
 [ZIP 280](https://zips.z.cash/zip-0280) schedules NU8 (consensus branch ID
 `0x42e13092`) at Mainnet block 3,685,000 and Testnet block 4,726,000.
-Upgrade both the sidecar and its Zakura peer before Mainnet activation.
-Zakura disconnects older sidecars at activation, leaving them unable to sync.
+Upgrade both the sidecar and its Zebra peer before Mainnet activation. Mainnet
+NU8 needs Zebra 8.0.0 or later. Zebra disconnects older sidecars at activation,
+leaving them unable to sync.
 
 The sidecar advertises protocol version 170210, which meets the NU8 minimum
 on Mainnet (170210) and Testnet (170200).
@@ -131,37 +132,38 @@ Wallet changes from NU8:
   `wallet.dat` counts the signatures of each PQ key. The wallet refuses to sign
   past the ZIP 274 limit (2^21 regular, 2^28 high-volume). The wallet refuses
   a PQ payment below 57 zatoshis and adds PQ change below 57 zatoshis to the
-  fee. Zakura's mempool refuses transactions above 320,000 bytes or a fourth
-  chained unconfirmed transaction. The wallet applies both limits to all sends.
+  fee. The wallet also refuses to create a transaction above 320,000 bytes,
+  which Zebra's mempool refuses too, or a fourth chained unconfirmed
+  transaction. Zebra has no limit on chained transactions.
 - **A PQ wallet needs this release.** The first PQ key raises the wallet's
   minimum version to this release, so older releases, including v6.20.1, refuse
   to open the wallet (`DB_TOO_NEW`) instead of hiding its PQ funds. Back up
   `wallet.dat` before creating a PQ address.
 - **400-zatoshi mempool floor.** The mempool now charges 400 zatoshis per ZIP
-  317 logical action, as Zakura does, for `-txunpaidactionlimit`, low-fee
+  317 logical action, as Zebra does, for `-txunpaidactionlimit`, low-fee
   eviction and block template selection, and caps the size-based minimum relay
-  fee at 800 zatoshis. The wallet still pays 1,000 zatoshis per action. Like
-  Zakura, the mempool counts 160 legacy input bytes per action at every
-  height, including two extra bytes per v7 legacy input. The wallet moves
-  from 150 to 160 bytes at NU8. ZIP 317 revision 3 counts 800 PQ input bytes
+  fee at 800 zatoshis. The wallet still pays 1,000 zatoshis per action. The
+  mempool counts 160 legacy input bytes per action at every height, including
+  two extra bytes per v7 legacy input. The wallet and Zebra move from 150 to
+  160 bytes at NU8. ZIP 317 revision 3 counts 800 PQ input bytes
   per action. Legacy and PQ inputs can share a partial action. A 7,903-byte
   single-key PQ input counts as 10 actions, costing 10,000 zatoshis by default
   with a relay minimum of 4,000. Each PQ output still counts as 42 bytes.
 
 Mempool changes from NU8:
 
-- The mempool admits and relays v7 transactions with Zakura's policy: at most
+- The mempool admits and relays v7 transactions with this policy: at most
   320,000 bytes on every network, PQ input scripts of at most 166,912 bytes, PQ
   dust below 57 zatoshis, and at most 3 connected unconfirmed transactions
   (`-limitancestorcount` and `-limitdescendantcount` default to 3).
-- v5 and v6 inputs are checked with the flags that blocks use, as Zakura does.
+- v5 and v6 inputs are checked with the flags that blocks use.
 - The mempool no longer refuses transactions that expire within 3 blocks
   (`tx-expiring-soon`); it drops a transaction when the tip reaches its expiry
   height.
 
 RPC changes from NU8:
 
-- A v7 coinbase has an empty `vin`, as in Zakura. Find the coinbase through
+- A v7 coinbase has an empty `vin`. Find the coinbase through
   the new top-level `coinbase` object, not through `vin[0].coinbase`.
 
 Known limits of this release, which a later release addresses:
@@ -274,13 +276,14 @@ follows every reorg Zebra does. This has costs for wallets and pruned nodes:
 Mempool around network upgrades
 -------------------------------
 
-The mempool checks each transaction for the next block only, as Zakura does,
-and keeps only transactions for the next block's consensus branch. It no
-longer refuses transactions near an activation with
-`tx-invalid-at-relay-height`, and a better header no longer purges it. Zakura
-never bans the sidecar peer, so the earlier margin is no longer needed. From
-NU7 the mempool also refuses any transaction that exceeds a ZIP 218 per-block
-limit.
+The mempool checks each transaction for the next block only, and keeps only
+transactions for the next block's consensus branch. It no longer refuses
+transactions near an activation with `tx-invalid-at-relay-height`, and a better
+header no longer purges it. Zebra can ban a peer that relays invalid
+transactions, but for 50 minutes on each side of an activation it doesn't
+penalize one for a transaction that commits to the adjacent upgrade's consensus
+branch. From NU7 the mempool also refuses any transaction that exceeds a ZIP 218
+per-block limit.
 
 Mining
 ------
@@ -368,19 +371,19 @@ confirmation count when estimating the refill balance. On the sweep UA this
 RPC reports confirmed Ironwood funds from NU6.3. Historical Orchard remains
 visible in `z_getbalanceforaccount`. [Stock s-nomp refill](https://github.com/s-nomp/s-nomp/blob/e6498056547d77d684097fe3024eb47110177e30/libs/paymentProcessor.js#L294-L306)
 
-This node's mempool and the Zakura peer both require 400 zatoshis per logical
+This node's mempool and the Zebra peer both require 400 zatoshis per logical
 action, so the stock fee covers 25 actions. A refill spending 24 Ironwood notes
 to one standard P2PKH output has 25 logical actions and needs no
 `-txunpaidactionlimit`. At **25 notes**, the same refill needs **10,400
 zatoshis**. Increasing zcashd's local limit cannot make the peer relay it. Keep
 stock refills within 24 notes, or adapt the pool software to split larger
 refills or reserve a fee that covers them.
-A successful wallet operation reports local submission. Use the Zakura peer's
+A successful wallet operation reports local submission. Use the Zebra peer's
 mempool to check relay and a mined block to confirm payment.
 
 Stock Miningcore requests eight confirmations, sets a fixed fee of 10,000
 zatoshis and batches up to 50 workers. At 400 zatoshis per action, the rate of
-this node's mempool and the Zakura peer, that fee covers up to 23 standard
+this node's mempool and the Zebra peer, that fee covers up to 23 standard
 P2PKH workers and two padded Ironwood actions. With 50 such outputs and two
 Ironwood actions, the minimum is 20,800 zatoshis. Adapt Miningcore's fee
 calculation to the batch it submits. For example, 80 standard outputs and two
@@ -439,7 +442,7 @@ The wallet now charges 1,000 zatoshis per logical action instead of ZIP 317's
 5,000, so the minimum fee for a transaction (two grace actions) is 2,000
 zatoshis instead of 10,000. The same rate sets the default fee of `z_sendmany`,
 `z_shieldcoinbase`, `z_mergetoaddress` and the legacy sending RPCs. This
-node's mempool counts unpaid actions at 400 zatoshis per action, as Zakura
+node's mempool counts unpaid actions at 400 zatoshis per action, as Zebra
 does, so both accept the same fees.
 
 An explicit fee is refused as a likely mistake only above the limit stock
