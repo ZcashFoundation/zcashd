@@ -27,6 +27,13 @@ jobs:
         run: ./test/lint/lint-cargo-patches.sh
         if: always()
 
+      - name: NU8 consensus pins
+        working-directory: qa/zcash/nu8-pins
+        run: |
+          python3 test_check.py
+          python3 check.py --zcashd-lock ../../../Cargo.lock
+        if: always()
+
       - name: Include guards
         run: ./test/lint/lint-include-guards.sh
         if: always()
@@ -101,11 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.3
       - name: Run clippy
-        uses: actions-rs/clippy-check@v1
-        with:
-          name: Clippy (MSRV)
-          token: ${{ secrets.GITHUB_TOKEN }}
-          args: --all-features --all-targets -- -D warnings
+        run: cargo clippy --all-features --all-targets -- -D warnings
 
   rustfmt:
     name: Rustfmt

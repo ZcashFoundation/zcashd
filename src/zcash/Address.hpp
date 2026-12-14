@@ -16,6 +16,7 @@
 #include "zcash/address/unified.h"
 #include "zcash/address/zip32.h"
 
+#include <tuple>
 #include <variant>
 #include <rust/constants.h>
 #include <rust/unified_keys.h>
@@ -60,13 +61,46 @@ private:
 };
 
 
+/** The ZIP 316 revisions of a Unified Address. */
+enum class UnifiedAddressRevision : uint8_t {
+    R0 = 0,
+    R2 = 2,
+};
+
+/** The ZIP 316 metadata typecodes that zcashd-compat names. */
+const uint32_t ZCASH_UA_TYPECODE_EXPIRY_HEIGHT = 0xE0;
+const uint32_t ZCASH_UA_TYPECODE_EXPIRY_TIME = 0xE1;
+
+/**
+ * A metadata item of a Unified Address (ZIP 316 "Metadata Items"), as Common decoded
+ * it. Common has checked its typecode and encoding.
+ */
+class UnifiedMetadataItem {
+public:
+    uint32_t typecode;
+    std::vector<uint8_t> data;
+
+    UnifiedMetadataItem(uint32_t typecode, std::vector<uint8_t> data) :
+        typecode(typecode), data(data) {}
+
+    friend inline bool operator==(const UnifiedMetadataItem& a, const UnifiedMetadataItem& b) {
+        return a.typecode == b.typecode && a.data == b.data;
+    }
+    friend inline bool operator<(const UnifiedMetadataItem& a, const UnifiedMetadataItem& b) {
+        return a.typecode < b.typecode || (a.typecode == b.typecode && a.data < b.data);
+    }
+};
+
 class UnifiedAddress {
+    UnifiedAddressRevision revision = UnifiedAddressRevision::R0;
     std::vector<Receiver> receivers;
+    std::vector<UnifiedMetadataItem> metadata;
 
     std::vector<const Receiver*> GetSorted() const;
 
 public:
     UnifiedAddress() {}
+    UnifiedAddress(UnifiedAddressRevision revision) : revision(revision) {}
 
     static UnifiedAddress ForSingleReceiver(Receiver receiver) {
         UnifiedAddress ua;
@@ -99,6 +133,20 @@ public:
 
     const std::vector<Receiver>& GetReceiversAsParsed() const { return receivers; }
 
+    UnifiedAddressRevision GetRevision() const { return revision; }
+    void SetRevision(UnifiedAddressRevision revisionIn) { revision = revisionIn; }
+
+    /** Adds a metadata item that Common decoded. Returns false for a repeated typecode. */
+    bool AddMetadataItem(UnifiedMetadataItem item);
+
+    const std::vector<UnifiedMetadataItem>& GetMetadataItems() const { return metadata; }
+
+    /** The Address Expiry Height (ZIP 316 typecode 0xE0), if the address carries one. */
+    std::optional<uint32_t> GetExpiryHeight() const;
+
+    /** The Address Expiry Time (ZIP 316 typecode 0xE1), if the address carries one. */
+    std::optional<uint64_t> GetExpiryTime() const;
+
     std::set<ReceiverType> GetKnownReceiverTypes() const {
         std::set<ReceiverType> result;
         for (const auto& receiver : receivers) {
@@ -114,6 +162,9 @@ public:
                 },
                 [&](const CKeyID &zaddr) {
                     result.insert(ReceiverType::P2PKH);
+                },
+                [&](const libzcash::PqTransparentReceiver &pq) {
+                    result.insert(ReceiverType::PQ);
                 },
                 [&](const libzcash::UnknownReceiver &uaddr) {
                 }
@@ -140,6 +191,8 @@ public:
 
     std::optional<OrchardRawAddress> GetOrchardReceiver() const;
 
+    std::optional<PqTransparentReceiver> GetPqReceiver() const;
+
     /**
      * Return the most-preferred receiver from among the receiver types
      * that we recognize and can use at the given block height.
@@ -148,15 +201,32 @@ public:
         const Consensus::Params& consensus, int height) const;
 
     friend inline bool operator==(const UnifiedAddress& a, const UnifiedAddress& b) {
-        return a.receivers == b.receivers;
+        return a.revision == b.revision && a.receivers == b.receivers && a.metadata == b.metadata;
     }
     friend inline bool operator!=(const UnifiedAddress& a, const UnifiedAddress& b) {
-        return a.receivers != b.receivers;
+        return !(a == b);
     }
     friend inline bool operator<(const UnifiedAddress& a, const UnifiedAddress& b) {
-        return a.receivers < b.receivers;
+        return std::tie(a.revision, a.receivers, a.metadata) <
+               std::tie(b.revision, b.receivers, b.metadata);
     }
 };
+
+/** The kind and ZIP 316 revision of a unified viewing key string. */
+struct UnifiedViewingKeyInfo {
+    bool isFull;
+    uint8_t revision;
+    bool hasPqItem;
+};
+
+/**
+ * The kind and revision of `str` if Common decodes it as a unified full or incoming
+ * viewing key for the network of `keyConstants`. The wallet imports neither kind; this
+ * lets an RPC name the revision of a key that it refuses (wd-15).
+ */
+std::optional<UnifiedViewingKeyInfo> InspectUnifiedViewingKey(
+        const std::string& str,
+        const KeyConstants& keyConstants);
 
 class UnifiedFullViewingKeyBuilder;
 
@@ -326,6 +396,7 @@ public:
     uint32_t operator()(const libzcash::SaplingPaymentAddress &zaddr) const;
     uint32_t operator()(const CScriptID &p2sh) const;
     uint32_t operator()(const CKeyID &p2pkh) const;
+    uint32_t operator()(const libzcash::PqTransparentReceiver &pq) const;
     uint32_t operator()(const libzcash::UnknownReceiver &p2pkh) const;
 };
 

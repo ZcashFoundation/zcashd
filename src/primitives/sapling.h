@@ -11,6 +11,7 @@
 #include "streams_rust.h"
 
 #include <rust/bridge.h>
+#include <rust/ffi_guard.h>
 
 /**
  * The Sapling component of an authorized transaction.
@@ -67,6 +68,11 @@ public:
     void Serialize(Stream& s) const {
         try {
             inner->serialize_v5(*ToRustStream(s));
+        } catch (const rust::Error& e) {
+            if (IsRustPanic(e)) {
+                throw RustPanicError(e.what());
+            }
+            throw std::ios_base::failure(e.what());
         } catch (const std::exception& e) {
             throw std::ios_base::failure(e.what());
         }
@@ -76,6 +82,11 @@ public:
     void Unserialize(Stream& s) {
         try {
             inner = sapling::parse_v5_bundle(*ToRustStream(s));
+        } catch (const rust::Error& e) {
+            if (IsRustPanic(e)) {
+                throw RustPanicError(e.what());
+            }
+            throw std::ios_base::failure(e.what());
         } catch (const std::exception& e) {
             throw std::ios_base::failure(e.what());
         }
@@ -110,6 +121,21 @@ public:
         return batch.check_bundle(inner->box_clone(), sighash.GetRawBytes());
     }
 
+    /// Checks this bundle of a v7 transaction against the Sapling-specific consensus
+    /// rules, and queues its authorization for validation. Each signature is checked
+    /// against its own ZIP 248 digest, which `precomputed` holds.
+    ///
+    /// Returns `false` if the bundle doesn't satisfy the checked consensus rules, as
+    /// `QueueAuthValidation` does. Throws `rust::Error` if `precomputed` lacks the digests
+    /// of a present bundle; that is a local failure, not an invalid bundle.
+    ///
+    /// `precomputed` must be for the transaction this bundle is within.
+    bool QueueAuthValidationV7(
+        sapling::BatchValidator& batch, const v7::Precomputed& precomputed) const
+    {
+        return batch.check_bundle_digests(inner->box_clone(), precomputed);
+    }
+
     const size_t GetSpendsCount() const {
         return inner->num_spends();
     }
@@ -140,13 +166,17 @@ public:
     void Unserialize(Stream& s) {
         try {
             inner = sapling::parse_v4_components(*ToRustStream(s), txVersionHasSapling);
+        } catch (const rust::Error& e) {
+            if (IsRustPanic(e)) {
+                throw RustPanicError(e.what());
+            }
+            // All non-panic errors from `parse_v4_components` (both the wire-format
+            // parser's I/O errors and the `valueBalanceSapling` consensus check)
+            // are consensus rule violations: the input bytes do not encode a valid
+            // Sapling v4 bundle. Throw `consensus_rule_failure` so that P2P
+            // handlers can distinguish and apply DoS scoring accordingly.
+            throw consensus_rule_failure(e.what());
         } catch (const std::exception& e) {
-            // All errors from `parse_v4_components` (both the wire-format
-            // parser's I/O errors and the `valueBalanceSapling` consensus
-            // check) are consensus rule violations: the input bytes do not
-            // encode a valid Sapling v4 bundle. Throw `consensus_rule_failure`
-            // so that P2P handlers can distinguish and apply DoS scoring
-            // accordingly.
             throw consensus_rule_failure(e.what());
         }
     }
@@ -178,6 +208,11 @@ public:
     void Serialize(Stream& s) const {
         try {
             bundle.GetDetails().serialize_v4_components(*ToRustStream(s), txVersionHasSapling);
+        } catch (const rust::Error& e) {
+            if (IsRustPanic(e)) {
+                throw RustPanicError(e.what());
+            }
+            throw std::ios_base::failure(e.what());
         } catch (const std::exception& e) {
             throw std::ios_base::failure(e.what());
         }

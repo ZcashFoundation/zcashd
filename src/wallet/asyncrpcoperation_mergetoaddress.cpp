@@ -152,6 +152,7 @@ main_impl(
                 [](const CScriptID&) { return false; },
                 [](const libzcash::SaplingPaymentAddress&) { return true; },
                 [](const libzcash::OrchardRawAddress&) { return true; },
+                [](const libzcash::PqTransparentReceiver&) { return false; },
             });
         }
         if (spendable.sproutNoteEntries.empty()

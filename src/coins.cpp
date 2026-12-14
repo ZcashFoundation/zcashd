@@ -1130,9 +1130,14 @@ unsigned int CCoinsViewCache::GetCacheSize() const {
 // corruption of the chainstate database.
 const CTxOut &CCoinsViewCache::GetOutputFor(const CTxIn& input) const
 {
-    const CCoins* coins = AccessCoins(input.prevout.hash);
-    assert(coins && coins->IsAvailable(input.prevout.n));
-    const CTxOut& out = coins->vout[input.prevout.n];
+    return GetOutputFor(input.prevout);
+}
+
+const CTxOut &CCoinsViewCache::GetOutputFor(const COutPoint& prevout) const
+{
+    const CCoins* coins = AccessCoins(prevout.hash);
+    assert(coins && coins->IsAvailable(prevout.n));
+    const CTxOut& out = coins->vout[prevout.n];
     if (!MoneyRange(out.nValue)) {
         throw std::runtime_error("CCoinsViewCache::GetOutputFor(): output value out of range");
     }
@@ -1156,6 +1161,12 @@ CAmount CCoinsViewCache::GetTransparentValueIn(const CTransaction& tx) const
     CAmount nResult = 0;
     for (unsigned int i = 0; i < tx.vin.size(); i++) {
         nResult += GetOutputFor(tx.vin[i]).nValue;
+        if (!MoneyRange(nResult)) {
+            throw std::runtime_error("CCoinsViewCache::GetTransparentValueIn(): nResult out of range");
+        }
+    }
+    for (const COutPoint& prevout : tx.GetPqPrevouts()) {
+        nResult += GetOutputFor(prevout).nValue;
         if (!MoneyRange(nResult)) {
             throw std::runtime_error("CCoinsViewCache::GetTransparentValueIn(): nResult out of range");
         }
@@ -1282,10 +1293,17 @@ tl::expected<void, UnsatisfiedShieldedReq> CCoinsViewCache::CheckShieldedRequire
 bool CCoinsViewCache::HaveInputs(const CTransaction& tx) const
 {
     if (!tx.IsCoinBase()) {
-        for (unsigned int i = 0; i < tx.vin.size(); i++) {
-            const COutPoint &prevout = tx.vin[i].prevout;
+        auto have = [&](const COutPoint& prevout) {
             const CCoins* coins = AccessCoins(prevout.hash);
-            if (!coins || !coins->IsAvailable(prevout.n)) {
+            return coins && coins->IsAvailable(prevout.n);
+        };
+        for (unsigned int i = 0; i < tx.vin.size(); i++) {
+            if (!have(tx.vin[i].prevout)) {
+                return false;
+            }
+        }
+        for (const COutPoint& prevout : tx.GetPqPrevouts()) {
+            if (!have(prevout)) {
                 return false;
             }
         }

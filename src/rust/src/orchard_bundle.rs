@@ -1,7 +1,6 @@
 use std::{convert::TryFrom, mem, ptr};
 
 use group::{Group as _, GroupEncoding as _};
-use memuse::DynamicUsage;
 use orchard::{
     bundle::{Authorized, BundleVersion},
     keys::OutgoingViewingKey,
@@ -15,7 +14,11 @@ use zcash_note_encryption::try_output_recovery_with_ovk;
 use zcash_primitives::transaction::components::orchard as orchard_serialization;
 use zcash_protocol::{consensus::BranchId, value::ZatBalance};
 
-use crate::{bridge::ffi, streams::CppStream};
+use crate::{
+    bridge::ffi,
+    ffi_guard::{guard, guard_result},
+    streams::CppStream,
+};
 
 pub struct Action(orchard::Action<Signature<SpendAuth>>);
 
@@ -54,7 +57,7 @@ impl Action {
 }
 
 #[derive(Clone)]
-pub struct Bundle(Option<orchard::Bundle<Authorized, ZatBalance>>);
+pub struct Bundle(pub(crate) Option<orchard::Bundle<Authorized, ZatBalance>>);
 
 pub(crate) fn none_orchard_bundle() -> Box<Bundle> {
     Box::new(Bundle(None))
@@ -67,6 +70,16 @@ pub(crate) unsafe fn orchard_bundle_from_raw_box(
 }
 
 pub(crate) fn parse_orchard_bundle(
+    reader: &mut CppStream<'_>,
+    consensus_branch_id: u32,
+    format: ffi::BundleFormat,
+) -> Result<Box<Bundle>, String> {
+    guard_result("orchard_bundle::parse", || {
+        parse_orchard_bundle_inner(reader, consensus_branch_id, format)
+    })
+}
+
+fn parse_orchard_bundle_inner(
     reader: &mut CppStream<'_>,
     consensus_branch_id: u32,
     format: ffi::BundleFormat,
@@ -105,6 +118,16 @@ impl Bundle {
     }
 
     pub(crate) fn serialize(
+        &self,
+        writer: &mut CppStream<'_>,
+        format: ffi::BundleFormat,
+    ) -> Result<(), String> {
+        guard_result("orchard_bundle::serialize", || {
+            self.serialize_inner(writer, format)
+        })
+    }
+
+    fn serialize_inner(
         &self,
         writer: &mut CppStream<'_>,
         format: ffi::BundleFormat,
@@ -152,7 +175,7 @@ impl Bundle {
         self.inner()
             // Bundles are boxed on the heap, so we count their own size as well as the size
             // of `Vec`s they allocate.
-            .map(|bundle| mem::size_of_val(bundle) + bundle.dynamic_usage())
+            .map(|bundle| mem::size_of_val(bundle) + bundle_heap_usage(bundle))
             // If the transaction has no Orchard component, nothing is allocated for it.
             .unwrap_or(0)
     }
@@ -245,23 +268,25 @@ impl Bundle {
     ///   rule per protocol spec §5.4.9.4); this rejects the all-zeros identity
     ///   encoding, non-canonical x (x >= q_P), and canonical x for which no
     ///   curve point exists.
-    pub(crate) fn validate_action_encodings(&self) -> bool {
-        if let Some(bundle) = self.inner() {
-            for action in bundle.actions() {
-                let rk_bytes: [u8; 32] = action.rk().into();
-                if rk_bytes == [0u8; 32] {
-                    return false;
-                }
-                if pallas::Point::from_bytes(&action.encrypted_note().epk_bytes)
-                    .into_option()
-                    .into_iter()
-                    .all(|p| p.is_identity().into())
-                {
-                    return false;
+    pub(crate) fn validate_action_encodings(&self) -> Result<bool, String> {
+        guard("orchard_bundle::validate_action_encodings", || {
+            if let Some(bundle) = self.inner() {
+                for action in bundle.actions() {
+                    let rk_bytes: [u8; 32] = action.rk().into();
+                    if rk_bytes == [0u8; 32] {
+                        return false;
+                    }
+                    if pallas::Point::from_bytes(&action.encrypted_note().epk_bytes)
+                        .into_option()
+                        .into_iter()
+                        .all(|p| p.is_identity().into())
+                    {
+                        return false;
+                    }
                 }
             }
-        }
-        true
+            true
+        })
     }
 
     /// Returns whether all actions contained in the Orchard bundle can be decrypted with
@@ -271,39 +296,54 @@ impl Bundle {
     ///
     /// This should only be called on an Orchard bundle that is an element of a coinbase
     /// transaction.
-    pub(crate) fn coinbase_outputs_are_valid(&self) -> bool {
-        if let Some(bundle) = self.inner() {
-            // Recovery must use the note-encryption domain matching the
-            // bundle's pool: Orchard notes use V2 plaintexts, Ironwood notes
-            // use V3 plaintexts (ZIP 2005). Recovery mechanics are otherwise
-            // identical.
-            let note_version = bundle.bundle_version().note_version();
-            let ovk = OutgoingViewingKey::from([0u8; 32]);
-            for act in bundle.actions() {
-                let recovered = match note_version {
-                    NoteVersion::V2 => try_output_recovery_with_ovk(
-                        &OrchardDomain::for_action(act),
-                        &ovk,
-                        act,
-                        act.cv_net(),
-                        &act.encrypted_note().out_ciphertext,
-                    ),
-                    NoteVersion::V3 => try_output_recovery_with_ovk(
-                        &IronwoodDomain::for_action(act),
-                        &ovk,
-                        act,
-                        act.cv_net(),
-                        &act.encrypted_note().out_ciphertext,
-                    ),
-                };
-                if recovered.is_none() {
-                    return false;
+    pub(crate) fn coinbase_outputs_are_valid(&self) -> Result<bool, String> {
+        guard("orchard_bundle::coinbase_outputs_are_valid", || {
+            if let Some(bundle) = self.inner() {
+                // Recovery must use the note-encryption domain matching the
+                // bundle's pool: Orchard notes use V2 plaintexts, Ironwood notes
+                // use V3 plaintexts (ZIP 2005). Recovery mechanics are otherwise
+                // identical.
+                let note_version = bundle.bundle_version().note_version();
+                let ovk = OutgoingViewingKey::from([0u8; 32]);
+                for act in bundle.actions() {
+                    let recovered = match note_version {
+                        NoteVersion::V2 => try_output_recovery_with_ovk(
+                            &OrchardDomain::for_action(act),
+                            &ovk,
+                            act,
+                            act.cv_net(),
+                            &act.encrypted_note().out_ciphertext,
+                        ),
+                        NoteVersion::V3 => try_output_recovery_with_ovk(
+                            &IronwoodDomain::for_action(act),
+                            &ovk,
+                            act,
+                            act.cv_net(),
+                            &act.encrypted_note().out_ciphertext,
+                        ),
+                    };
+                    if recovered.is_none() {
+                        return false;
+                    }
                 }
             }
-        }
 
-        // Either there are no Orchard actions, or all of the outputs
-        // are decryptable with the all-zeros OVK.
-        true
+            // Either there are no Orchard actions, or all of the outputs
+            // are decryptable with the all-zeros OVK.
+            true
+        })
     }
+}
+
+/// Estimates the heap memory that `bundle` allocates: the `Vec` that holds every action
+/// after the first, and the proof bytes.
+///
+/// Common removed `memuse::DynamicUsage` from Orchard bundles (Common #589). This keeps
+/// the estimate the removed implementation made. The first action lives inline in the
+/// bundle's `NonEmpty`, and actions hold their signatures inline. Parsed bundles allocate
+/// their `Vec`s at exact capacity.
+pub(crate) fn bundle_heap_usage(bundle: &orchard::Bundle<Authorized, ZatBalance>) -> usize {
+    let tail_actions = bundle.actions().len() - 1;
+    tail_actions * mem::size_of::<orchard::Action<Signature<SpendAuth>>>()
+        + bundle.authorization().proof().as_ref().len()
 }

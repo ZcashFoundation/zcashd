@@ -8,6 +8,7 @@
 #include <key_io.h>
 #include <script/standard.h>
 #include "upgrades.h"
+#include "int128.h"
 #include "util/system.h"
 #include "util/match.h"
 
@@ -59,6 +60,13 @@ namespace Consensus {
             .recipient = "Coinholder-Controlled Fund to third halving",
             .specification = "https://zips.z.cash/zip-0214",
             .valueNumerator = 12,
+            .valueDenominator = 100,
+        },
+        {
+            // Zakura's name for FundingStreamReceiver::Fdldf.
+            .recipient = "Future Dev and Legal Defense Fund Lockbox",
+            .specification = "https://zips.z.cash/zip-1018",
+            .valueNumerator = 8,
             .valueDenominator = 100,
         }
     };
@@ -264,7 +272,7 @@ namespace Consensus {
             return FundingStreamError::CANOPY_NOT_ACTIVE;
         }
 
-        if (endHeight < startHeight) {
+        if (endHeight <= startHeight) {
             return FundingStreamError::ILLEGAL_RANGE;
         }
 
@@ -321,7 +329,11 @@ namespace Consensus {
         std::vector<FundingStreamRecipient> recipients;
         for (const auto& strAddr : strAddresses) {
             if (allowDeferredPool && strAddr == "DEFERRED_POOL") {
-                recipients.push_back(Lockbox());
+                recipients.push_back(Lockbox(Lockbox::DEFERRED_POOL));
+                continue;
+            }
+            if (allowDeferredPool && strAddr == "FDLDF_POOL") {
+                recipients.push_back(Lockbox(Lockbox::FDLDF_POOL));
                 continue;
             }
 
@@ -401,16 +413,46 @@ namespace Consensus {
         const KeyConstants& keyConstants,
         FundingStreamIndex idx,
         int startHeight,
-        int endHeight)
+        int endHeight,
+        uint32_t lockboxId)
     {
+        if (endHeight <= startHeight) {
+            GetFundingStreamOrThrow()(FundingStreamError::ILLEGAL_RANGE);
+        }
         auto intervalCount = FundingPeriodIndex(startHeight, endHeight - 1) + 1;
-        std::vector<FundingStreamRecipient> recipients(intervalCount, Lockbox());
+        std::vector<FundingStreamRecipient> recipients(intervalCount, Lockbox(lockboxId));
         auto validationResult = FundingStream::ValidateFundingStream(
                 *this,
                 startHeight,
                 endHeight,
                 recipients);
         vFundingStreams[idx] = std::visit(GetFundingStreamOrThrow(), validationResult);
+    };
+
+    void Params::AddZIP1018GrantsStreams(
+        const KeyConstants& keyConstants,
+        int startHeight,
+        int endHeight,
+        const std::vector<std::string>& grantsAddresses)
+    {
+        // ZIP 1018: E = N + 3 * (H3 - N), which is endHeight after the ZIP 214 Revision 3
+        // move. The FDLDF rules apply only where A < E.
+        const auto nu8Activation = GetActivationHeight(Consensus::UPGRADE_NU8);
+        int grantsEnd = endHeight;
+        if (nu8Activation.has_value() && *nu8Activation < endHeight) {
+            grantsEnd = std::max(*nu8Activation, startHeight);
+        }
+        // Clear both slots first so re-applying the ZIP 1018 split never leaves a stale
+        // grants or FDLDF stream from an earlier configuration.
+        vFundingStreams[FS_FPF_ZCG_H3] = std::nullopt;
+        vFundingStreams[FS_FDLDF_H3] = std::nullopt;
+        // The grants recipients for periods before A stay.
+        if (grantsEnd > startHeight) {
+            AddZIP207FundingStream(keyConstants, FS_FPF_ZCG_H3, startHeight, grantsEnd, grantsAddresses);
+        }
+        if (grantsEnd < endHeight) {
+            AddZIP207LockboxStream(keyConstants, FS_FDLDF_H3, grantsEnd, endHeight, Lockbox::FDLDF_POOL);
+        }
     };
 
     void Params::AddZIP271LockboxDisbursement(
@@ -554,7 +596,7 @@ namespace Consensus {
             return std::nullopt;
         }
         const uint64_t maxReserve =
-            (uint64_t(subsidy) - 1) * NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR / NSM_BLOCK_SUBSIDY_FRACTION_NUMERATOR;
+            (uint64_t(subsidy) - 1) * NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR / NSMBlockSubsidyFractionNumerator();
         const CAmount supplyBeforeFirst = ScheduledIssuance(first - 1);
         const uint64_t reserve = MAX_MONEY > supplyBeforeFirst ? uint64_t(MAX_MONEY - supplyBeforeFirst) : 0;
         const uint64_t excess = reserve > maxReserve ? reserve - maxReserve : 0;
@@ -575,14 +617,30 @@ namespace Consensus {
         return start.has_value() && nHeight >= *start;
     }
 
+    int64_t Params::NSMBlockSubsidyFractionNumerator() const {
+        assert(nPostNU7SubsidyHalvingInterval > 0);
+        const int64_t numerator = NSM_LN2_SCALED / nPostNU7SubsidyHalvingInterval;
+        // Zakura refuses a network whose numerator rounds to zero; no zcashd network has one.
+        assert(numerator > 0);
+        return numerator;
+    }
+
+    CAmount Params::NSMReissuanceBonus(CAmount nsmValueBalance) const {
+        assert(MoneyRange(nsmValueBalance));
+        // MAX_MONEY * 8,022,777 (Regtest) overflows an int64_t, so multiply in 128 bits.
+        const uint128_t product = uint128_t(nsmValueBalance) * uint128_t(NSMBlockSubsidyFractionNumerator());
+        const uint128_t bonus =
+            (product + NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR - 1) / NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR;
+        // The numerator is below the denominator, so the bonus never exceeds the balance.
+        assert(bonus <= uint128_t(nsmValueBalance));
+        return CAmount(bonus);
+    }
+
     CAmount Params::AdditionalBlockSubsidy(int nHeight, CAmount parentNSMValueBalance) const {
         if (!IsNSMReissuanceActive(nHeight)) {
             return 0;
         }
-        assert(MoneyRange(parentNSMValueBalance));
-        // MAX_MONEY * 1375 fits in an int64_t, so this ceiling division cannot overflow.
-        return (parentNSMValueBalance * NSM_BLOCK_SUBSIDY_FRACTION_NUMERATOR + NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR - 1)
-            / NSM_BLOCK_SUBSIDY_FRACTION_DENOMINATOR;
+        return NSMReissuanceBonus(parentNSMValueBalance);
     }
 
     std::vector<std::pair<FSInfo, FundingStream>> Params::GetActiveFundingStreams(int nHeight) const

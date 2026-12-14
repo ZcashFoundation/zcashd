@@ -380,7 +380,35 @@ bool CBasicKeyStore::AddTransparentReceiverForUnifiedAddress(
         mapP2SHUnified.insert(std::make_pair(p2shReceiver.value(), addrEntry));
     }
 
+    // ZIP 316 counts the post-quantum receiver as transparent. The wallet issues it only
+    // in its own Revision 2 addresses (ZIP 333 "Unified Addresses").
+    auto pqReceiver = ua.GetPqReceiver();
+    if (pqReceiver.has_value()) {
+        mapPqUnified.insert(std::make_pair(pqReceiver.value(), addrEntry));
+    }
+
     return true;
+}
+
+bool CBasicKeyStore::AddInternalTransparentAddressForUFVK(
+        const libzcash::UFVKId& keyId,
+        const CKeyID& addr)
+{
+    LOCK(cs_KeyStore);
+    mapP2PKHUnifiedInternal.insert(std::make_pair(addr, keyId));
+    return true;
+}
+
+std::optional<libzcash::UFVKId> CBasicKeyStore::GetUFVKIdForInternalTransparentAddress(
+        const CKeyID& addr) const
+{
+    LOCK(cs_KeyStore);
+    auto mi = mapP2PKHUnifiedInternal.find(addr);
+    if (mi != mapP2PKHUnifiedInternal.end()) {
+        return mi->second;
+    } else {
+        return std::nullopt;
+    }
 }
 
 std::optional<libzcash::ZcashdUnifiedFullViewingKey> CBasicKeyStore::GetUnifiedFullViewingKey(
@@ -530,6 +558,16 @@ std::optional<AddressUFVKMetadata> FindUFVKId::operator()(const CKeyID& keyId) c
     if (metadata != keystore.mapP2PKHUnified.end()) {
         // At present we never generate transparent internal addresses, so this
         // must be an external address
+        return AddressUFVKMetadata(metadata->second.first, metadata->second.second, true);
+    } else {
+        return std::nullopt;
+    }
+}
+std::optional<AddressUFVKMetadata> FindUFVKId::operator()(const libzcash::PqTransparentReceiver& pq) const {
+    const auto metadata = keystore.mapPqUnified.find(pq);
+    if (metadata != keystore.mapPqUnified.end()) {
+        // The wallet issues PQ receivers only from external keys (ZIP 333 "Initial
+        // restrictions").
         return AddressUFVKMetadata(metadata->second.first, metadata->second.second, true);
     } else {
         return std::nullopt;

@@ -10,7 +10,9 @@ use zcash_primitives::merkle_tree::{
     read_frontier_v1, write_commitment_tree, write_frontier_v1, HashSer,
 };
 
-use crate::{bridge::ffi, orchard_bundle, streams::CppStream, wallet::Wallet};
+use crate::{
+    bridge::ffi, ffi_guard::guard_result, orchard_bundle, streams::CppStream, wallet::Wallet,
+};
 
 // This is also defined in `IncrementalMerkleTree.hpp`
 pub const TRACKED_SUBTREE_HEIGHT: u8 = 16;
@@ -100,6 +102,15 @@ pub(crate) struct OrchardWallet;
 impl Orchard {
     /// Appends the note commitments in the given bundle to this frontier.
     pub(crate) fn append_bundle(
+        &mut self,
+        bundle: &orchard_bundle::Bundle,
+    ) -> Result<ffi::OrchardAppendResult, String> {
+        guard_result("merkle_frontier::Orchard::append_bundle", || {
+            self.append_bundle_inner(bundle)
+        })
+    }
+
+    fn append_bundle_inner(
         &mut self,
         bundle: &orchard_bundle::Bundle,
     ) -> Result<ffi::OrchardAppendResult, &'static str> {

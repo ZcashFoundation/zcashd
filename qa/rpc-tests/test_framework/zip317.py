@@ -20,6 +20,10 @@ MARGINAL_FEE = 1000
 # https://zips.z.cash/zip-0317#fee-calculation.
 GRACE_ACTIONS = 2
 
+# The fee per logical action that the mempool requires, as Zakura's does
+# (MEMPOOL_MARGINAL_FEE in src/zip317.h). The wallet still pays MARGINAL_FEE.
+MEMPOOL_MARGINAL_FEE = 400
+
 # The minimum ZIP 317 fee.
 MINIMUM_FEE = MARGINAL_FEE * GRACE_ACTIONS
 

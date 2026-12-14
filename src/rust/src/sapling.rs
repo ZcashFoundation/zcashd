@@ -9,7 +9,6 @@ use std::mem;
 use bellman::groth16::Proof;
 use bls12_381::Bls12;
 use group::GroupEncoding;
-use memuse::DynamicUsage;
 use rand_10::rngs::SysRng;
 use rand_core_10::{Rng, UnwrapErr};
 use sapling::keys::EphemeralSecretKey;
@@ -41,6 +40,7 @@ use super::{
 use crate::params::Network;
 use crate::{
     bundlecache::{sapling_bundle_validity_cache, sapling_bundle_validity_cache_mut, CacheEntries},
+    ffi_guard::{guard, guard_result},
     streams::CppStream,
 };
 
@@ -52,10 +52,12 @@ const SAPLING_TREE_DEPTH: usize = 32;
 pub(crate) struct Spend(sapling::bundle::SpendDescription<sapling::bundle::Authorized>);
 
 pub(crate) fn parse_v4_sapling_spend(bytes: &[u8]) -> Result<Box<Spend>, String> {
-    sapling_serialization::temporary_zcashd_read_spend_v4(&mut io::Cursor::new(bytes))
-        .map(Spend)
-        .map(Box::new)
-        .map_err(|e| format!("{}", e))
+    guard_result("sapling::parse_v4_spend", || {
+        sapling_serialization::temporary_zcashd_read_spend_v4(&mut io::Cursor::new(bytes))
+            .map(Spend)
+            .map(Box::new)
+            .map_err(|e| format!("{}", e))
+    })
 }
 
 impl Spend {
@@ -87,10 +89,12 @@ impl Spend {
 pub(crate) struct Output(sapling::bundle::OutputDescription<[u8; 192]>);
 
 pub(crate) fn parse_v4_sapling_output(bytes: &[u8]) -> Result<Box<Output>, String> {
-    sapling_serialization::temporary_zcashd_read_output_v4(&mut io::Cursor::new(bytes))
-        .map(Output)
-        .map(Box::new)
-        .map_err(|e| format!("{}", e))
+    guard_result("sapling::parse_v4_output", || {
+        sapling_serialization::temporary_zcashd_read_output_v4(&mut io::Cursor::new(bytes))
+            .map(Output)
+            .map(Box::new)
+            .map_err(|e| format!("{}", e))
+    })
 }
 
 impl Output {
@@ -135,7 +139,7 @@ pub(crate) fn none_sapling_bundle() -> Box<Bundle> {
 
 /// Parses an authorized Sapling bundle from the given stream.
 pub(crate) fn parse_v5_sapling_bundle(reader: &mut CppStream<'_>) -> Result<Box<Bundle>, String> {
-    Bundle::parse_v5(reader)
+    guard_result("sapling::parse_v5_bundle", || Bundle::parse_v5(reader))
 }
 
 impl Bundle {
@@ -157,20 +161,24 @@ impl Bundle {
         writer: &mut CppStream<'_>,
         has_sapling: bool,
     ) -> Result<(), String> {
-        sapling_serialization::temporary_zcashd_write_v4_components(
-            writer,
-            self.0.as_ref(),
-            has_sapling,
-        )
-        .map_err(|e| format!("{}", e))
+        guard_result("sapling::serialize_v4_components", || {
+            sapling_serialization::temporary_zcashd_write_v4_components(
+                writer,
+                self.0.as_ref(),
+                has_sapling,
+            )
+            .map_err(|e| format!("{}", e))
+        })
     }
 
     /// Serializes an authorized Sapling bundle to the given stream.
     ///
     /// If `bundle == None`, this serializes `nSpendsSapling = nOutputsSapling = 0`.
     pub(crate) fn serialize_v5(&self, writer: &mut CppStream<'_>) -> Result<(), String> {
-        Transaction::temporary_zcashd_write_v5_sapling(self.inner(), writer)
-            .map_err(|e| format!("Failed to serialize Sapling bundle: {}", e))
+        guard_result("sapling::serialize_v5", || {
+            Transaction::temporary_zcashd_write_v5_sapling(self.inner(), writer)
+                .map_err(|e| format!("Failed to serialize Sapling bundle: {}", e))
+        })
     }
 
     pub(crate) fn inner(
@@ -183,8 +191,8 @@ impl Bundle {
     pub(crate) fn recursive_dynamic_usage(&self) -> usize {
         self.inner()
             // Bundles are boxed on the heap, so we count their own size as well as the size
-            // of `Vec`s they allocate.
-            .map(|bundle| mem::size_of_val(bundle) + bundle.dynamic_usage())
+            // of the `Vec`s they allocate.
+            .map(|bundle| mem::size_of_val(bundle) + bundle_heap_usage(bundle))
             // If the transaction has no Sapling component, nothing is allocated for it.
             .unwrap_or(0)
     }
@@ -269,8 +277,10 @@ pub(crate) fn parse_v4_sapling_components(
     reader: &mut CppStream<'_>,
     has_sapling: bool,
 ) -> Result<Box<BundleAssembler>, String> {
-    BundleAssembler::parse_v4_components(reader, has_sapling)
-        .map_err(|e| format!("Failed to parse v4 Sapling bundle: {}", e))
+    guard_result("sapling::parse_v4_components", || {
+        BundleAssembler::parse_v4_components(reader, has_sapling)
+            .map_err(|e| format!("Failed to parse v4 Sapling bundle: {}", e))
+    })
 }
 
 impl BundleAssembler {
@@ -310,15 +320,17 @@ impl BundleAssembler {
 pub(crate) fn finish_bundle_assembly(
     assembler: Box<BundleAssembler>,
     binding_sig: [u8; 64],
-) -> Box<Bundle> {
-    let binding_sig = redjubjub::Signature::from(binding_sig);
+) -> Result<Box<Bundle>, String> {
+    guard("sapling::finish_bundle_assembly", || {
+        let binding_sig = redjubjub::Signature::from(binding_sig);
 
-    Box::new(Bundle(sapling::Bundle::from_parts(
-        assembler.shielded_spends,
-        assembler.shielded_outputs,
-        assembler.value_balance,
-        sapling::bundle::Authorized { binding_sig },
-    )))
+        Box::new(Bundle(sapling::Bundle::from_parts(
+            assembler.shielded_spends,
+            assembler.shielded_outputs,
+            assembler.value_balance,
+            sapling::bundle::Authorized { binding_sig },
+        )))
+    })
 }
 
 pub(crate) struct StaticTxProver;
@@ -419,7 +431,7 @@ pub(crate) fn new_sapling_builder(
 pub(crate) fn build_sapling_bundle(
     builder: Box<SaplingBuilder>,
 ) -> Result<Box<SaplingUnauthorizedBundle>, String> {
-    builder.build().map(Box::new)
+    guard_result("sapling::build_bundle", || builder.build().map(Box::new))
 }
 
 impl SaplingBuilder {
@@ -481,7 +493,22 @@ impl SaplingBuilder {
         let bundle = builder
             .build::<StaticTxProver, StaticTxProver, _, ZatBalance>(&extsks, rng)
             .map_err(|e| format!("Failed to build Sapling bundle: {}", e))?
-            .map(|(bundle, _)| bundle.create_proofs(&prover, &prover, rng, ()));
+            .map(|(bundle, _)| {
+                if !bundle.shielded_spends().is_empty() && SAPLING_SPEND_PARAMS.get().is_none() {
+                    return Err(
+                        "Parameters not loaded: SAPLING_SPEND_PARAMS should have been initialized"
+                            .to_owned(),
+                    );
+                }
+                if !bundle.shielded_outputs().is_empty() && SAPLING_OUTPUT_PARAMS.get().is_none() {
+                    return Err(
+                        "Parameters not loaded: SAPLING_OUTPUT_PARAMS should have been initialized"
+                            .to_owned(),
+                    );
+                }
+                Ok(bundle.create_proofs(&prover, &prover, rng, ()))
+            })
+            .transpose()?;
         Ok(SaplingUnauthorizedBundle {
             bundle,
             signing_keys: extsks.into_iter().map(|extsk| extsk.expsk.ask).collect(),
@@ -499,11 +526,14 @@ pub(crate) struct SaplingUnauthorizedBundle {
     signing_keys: Vec<SpendAuthorizingKey>,
 }
 
+#[allow(clippy::boxed_local)]
 pub(crate) fn apply_sapling_bundle_signatures(
     bundle: Box<SaplingUnauthorizedBundle>,
     sighash_bytes: [u8; 32],
 ) -> Result<Box<crate::sapling::Bundle>, String> {
-    bundle.apply_signatures(sighash_bytes).map(Box::new)
+    guard_result("sapling::apply_bundle_signatures", || {
+        bundle.apply_signatures(sighash_bytes).map(Box::new)
+    })
 }
 
 impl SaplingUnauthorizedBundle {
@@ -677,41 +707,73 @@ impl BatchValidator {
     /// If this batch was configured to not cache the results, then if the bundle was in
     /// the global bundle validity cache, it will have been removed (and this method will
     /// return `true`).
+    ///
+    /// Returns an error if the check panics.
     #[allow(clippy::boxed_local)]
-    pub(crate) fn check_bundle(&mut self, bundle: Box<Bundle>, sighash: [u8; 32]) -> bool {
+    pub(crate) fn check_bundle(
+        &mut self,
+        bundle: Box<Bundle>,
+        sighash: [u8; 32],
+    ) -> Result<bool, String> {
+        guard("sapling::BatchValidator::check_bundle", || {
+            self.check_bundle_inner(bundle, sighash)
+        })
+    }
+
+    fn check_bundle_inner(&mut self, bundle: Box<Bundle>, sighash: [u8; 32]) -> bool {
+        // Every signature of a v5 or v6 bundle signs the one sighash.
+        self.queue_bundle(bundle, || Ok((vec![sighash], sighash.into())))
+            .unwrap_or(false)
+    }
+
+    /// Checks `bundle` against the Sapling-specific consensus rules, and queues its
+    /// authorization for validation, unless the bundle validity cache already holds it.
+    ///
+    /// For a present bundle, `digests` returns the digests that its signatures sign, and
+    /// the list of digests that its cache entry hashes (`BundleValidityCache::compute_entry`).
+    /// Returns its error unchanged.
+    #[allow(clippy::boxed_local)]
+    pub(crate) fn queue_bundle(
+        &mut self,
+        bundle: Box<Bundle>,
+        digests: impl FnOnce() -> Result<(Vec<[u8; 32]>, sapling::bundle::SignatureDigests), String>,
+    ) -> Result<bool, String> {
         match (&mut self.0, bundle.inner()) {
             (Some(inner), Some(_)) => {
+                let (entry_digests, digests) = digests()?;
                 let cache = sapling_bundle_validity_cache();
 
                 // Compute the cache entry for this bundle.
                 let cache_entry = {
                     let bundle_commitment = bundle.commitment(TxIdDigester).unwrap();
-                    let bundle_authorizing_commitment =
-                        bundle.commitment(BlockTxCommitmentDigester);
+                    // The digest is `None` only for an absent bundle (Common #752).
+                    let bundle_authorizing_commitment = bundle
+                        .commitment(BlockTxCommitmentDigester)
+                        .expect("bundle is present");
                     cache.compute_entry(
                         bundle_commitment.as_bytes().try_into().unwrap(),
                         bundle_authorizing_commitment.as_bytes().try_into().unwrap(),
-                        &sighash,
+                        &entry_digests,
                     )
                 };
 
                 // Check if this bundle's validation result exists in the cache.
                 if cache.contains(cache_entry, &mut inner.queued_entries) {
-                    true
+                    Ok(true)
                 } else {
                     // The bundle has been added to `inner.queued_entries` because it was not
                     // in the cache. We now check the bundle against the Sapling-specific
                     // consensus rules, and add its authorization to the validation batch.
-                    inner.validator.check_bundle(bundle.0.unwrap(), sighash)
+                    Ok(inner.validator.check_bundle(bundle.0.unwrap(), digests))
                 }
             }
             (Some(_), None) => {
                 tracing::debug!("Tx has no Sapling component");
-                true
+                Ok(true)
             }
             (None, _) => {
                 tracing::error!("sapling::BatchValidator has already been used");
-                false
+                Ok(false)
             }
         }
     }
@@ -729,7 +791,15 @@ impl BatchValidator {
     /// If this batch was configured to cache the results, then if this method returns
     /// `true` every bundle added to the batch will have also been added to the global
     /// bundle validity cache.
-    pub(crate) fn validate(&mut self) -> bool {
+    ///
+    /// Returns an error if the validation panics.
+    pub(crate) fn validate(&mut self) -> Result<bool, String> {
+        guard("sapling::BatchValidator::validate", || {
+            self.validate_inner()
+        })
+    }
+
+    fn validate_inner(&mut self) -> bool {
         if let Some(inner) = self.0.take() {
             if inner.validator.validate(
                 SAPLING_SPEND_VK
@@ -753,5 +823,41 @@ impl BatchValidator {
             tracing::error!("sapling::BatchValidator has already been used");
             false
         }
+    }
+}
+
+/// Estimates the heap memory that `bundle` allocates: its spend and output `Vec`s.
+///
+/// Common removed `memuse::DynamicUsage` from Sapling bundles (Common #589). This keeps
+/// the estimate the removed implementation made: each `Vec` allocates one element per
+/// description, and the descriptions hold their proofs inline, so they allocate nothing
+/// further. Parsed bundles allocate their `Vec`s at exact capacity.
+pub(crate) fn bundle_heap_usage(
+    bundle: &sapling::Bundle<sapling::bundle::Authorized, ZatBalance>,
+) -> usize {
+    mem::size_of_val(bundle.shielded_spends()) + mem::size_of_val(bundle.shielded_outputs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::network;
+
+    #[test]
+    fn build_sapling_bundle_returns_err_without_params() {
+        let net = network("regtest", 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 100).unwrap();
+        let mut builder = new_sapling_builder(&net, 10, [0u8; 32], false).unwrap();
+        let (_, addr) = ExtendedSpendingKey::master(&[1u8; 32]).default_address();
+        builder
+            .add_recipient([2u8; 32], addr.to_bytes(), 10_000, [0u8; 512])
+            .unwrap();
+        let err = build_sapling_bundle(builder)
+            .err()
+            .expect("building a Sapling bundle without parameters must return Err, not panic");
+        assert!(
+            err.contains("SAPLING_OUTPUT_PARAMS"),
+            "unexpected error: {}",
+            err
+        );
     }
 }

@@ -10,8 +10,8 @@
  * network protocol versioning
  */
 
-// NU7 (ZIP 204): advertise the Mainnet NU7 protocol version.
-static const int PROTOCOL_VERSION = 170190;
+// Advertise ZIP 280's Mainnet NU8 version, which also meets the Testnet minimum.
+static const int PROTOCOL_VERSION = 170210;
 
 //! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;

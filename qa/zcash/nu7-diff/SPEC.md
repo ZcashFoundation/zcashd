@@ -34,7 +34,7 @@ Testnet NU7 defaults if it has them, and record what you had to do in `NOTES.<im
 | `testnet-A1` | configured Testnet, public defaults       | 4_200_000             |
 | `testnet-A2` | configured Testnet, public defaults       | 4_187_001             |
 | `testnet-real` | the implementation's default public Testnet, unchanged | its scheduled NU7 height, 4_465_026 |
-| `mainnet-real` | the implementation's default public Mainnet, unchanged | its scheduled NU7 height, 3_543_405 |
+| `mainnet-real` | public Mainnet before NU8 was scheduled | its scheduled NU7 height, 3_543_405 |
 | `regtest-R`  | Regtest, the implementation's default Regtest config, with every upgrade through NU6.3 at height 1 (or the implementation's default Regtest heights if it forces them) and NU7 at 300 | 300 |
 
 If an implementation cannot build a scenario, emit one record

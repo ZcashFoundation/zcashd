@@ -34,6 +34,7 @@
 #include "timestampindex.h"
 
 #include <algorithm>
+#include <atomic>
 #include <exception>
 #include <map>
 #include <optional>
@@ -54,6 +55,8 @@ class CBloomFilter;
 class CChainParams;
 class CInv;
 class CScriptCheck;
+class CTxInUndo;
+class CTxUndo;
 class CValidationInterface;
 class CValidationState;
 class PrecomputedTransactionData;
@@ -89,11 +92,11 @@ static const int64_t ORPHAN_TX_EXPIRE_TIME = 20 * 60;
 /** Minimum time between orphan transactions expire time checks in seconds */
 static const int64_t ORPHAN_TX_EXPIRE_INTERVAL = 5 * 60;
 /** Default for -limitancestorcount, max number of in-mempool ancestors */
-static const unsigned int DEFAULT_ANCESTOR_LIMIT = 100;
+static const unsigned int DEFAULT_ANCESTOR_LIMIT = MAX_MEMPOOL_PACKAGE_TRANSACTIONS;
 /** Default for -limitancestorsize, maximum kilobytes of tx + all in-mempool ancestors */
 static const unsigned int DEFAULT_ANCESTOR_SIZE_LIMIT = 1800;
 /** Default for -limitdescendantcount, max number of in-mempool descendants */
-static const unsigned int DEFAULT_DESCENDANT_LIMIT = 1000;
+static const unsigned int DEFAULT_DESCENDANT_LIMIT = MAX_MEMPOOL_PACKAGE_TRANSACTIONS;
 /** Default for -limitdescendantsize, maximum kilobytes of in-mempool descendants */
 static const unsigned int DEFAULT_DESCENDANT_SIZE_LIMIT = 5000;
 /** Default for -txexpirydelta, in number of blocks */
@@ -347,6 +350,8 @@ void ThreadScriptCheck();
 bool IsInitialBlockDownload(const Consensus::Params& params);
 /** testing-only, set or reset initial block down (IBD) state, return previous */
 bool TestSetIBD(bool);
+/** Test only: sets when the peer `nodeid` started stalling block download, in microseconds. */
+void TestSetStallingSince(NodeId nodeid, int64_t nTime);
 /** Format a string that describes several potential problems detected by the core */
 std::pair<std::string, int64_t> GetWarnings(const std::string& strFor);
 /** Retrieve a transaction (from memory pool, or from disk, if possible) */
@@ -421,16 +426,28 @@ unsigned int GetLegacySigOpCount(const CTransaction& tx);
  */
 unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& mapInputs);
 
+/**
+ * Count the signature operations of the PQ inputs of a v7 transaction (ZIP 273 "Signature
+ * operation count"): for each, the PQ checks of the body that its coin commits to, or the
+ * checks that its size pays for, whichever is fewer. Zero for any other transaction.
+ *
+ * The caller must have checked that `inputs` holds every spent coin. Throws
+ * std::runtime_error if a coin's value is out of range, and rust::Error if Common cannot
+ * read the coins.
+ */
+unsigned int GetPqSigOpCount(const CTransaction& tx, const CCoinsViewCache& inputs);
+
 
 /**
  * Check whether all inputs of this transaction are valid (no double spends, scripts & sigs, amounts)
  * This does not modify the UTXO set. If pvChecks is not NULL, script checks are pushed onto it
- * instead of being performed inline.
+ * instead of being performed inline. If pTxFee is not NULL and tx is not a coinbase, sets it
+ * to the fee that Consensus::CheckTxInputs returns.
  */
 bool ContextualCheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsViewCache &view, bool fScriptChecks,
                            unsigned int flags, bool cacheStore, PrecomputedTransactionData& txdata,
                            const Consensus::Params& consensusParams, uint32_t consensusBranchId,
-                           std::vector<CScriptCheck> *pvChecks = NULL);
+                           std::vector<CScriptCheck> *pvChecks = NULL, CAmount* pTxFee = NULL);
 
 /**
  * Check whether all shielded inputs of this transaction are valid.
@@ -464,14 +481,6 @@ bool ContextualCheckShieldedInputs(
         bool isMined,
         bool (*isInitBlockDownload)(const Consensus::Params&) = IsInitialBlockDownload);
 
-/**
- * How many blocks past the next block (its own, or Zakura's from the best header) the
- * mempool also checks a transaction for. As a sidecar this node relays to Zakura, which
- * may be a few blocks further on by the time it checks one, and bans a peer that relays a
- * transaction it rejects.
- */
-static const int RELAY_HEIGHT_MARGIN = 3;
-
 /** Check a transaction contextually against a set of consensus rules */
 bool ContextualCheckTransaction(const CTransaction& tx, CValidationState &state,
                                 const CChainParams& chainparams, int nHeight, bool isMined,
@@ -479,6 +488,12 @@ bool ContextualCheckTransaction(const CTransaction& tx, CValidationState &state,
 
 /** Apply the effects of this transaction on the UTXO set represented by view */
 void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, int nHeight);
+/** Apply the effects of this transaction on the UTXO set represented by view, and record
+ *  in txundo what spending its inputs removed */
+void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, CTxUndo &txundo, int nHeight);
+/** Restore the spent output `out` from its undo data, as DisconnectBlock does. Returns
+ *  false if the view was inconsistent with the undo data. */
+bool ApplyTxInUndo(const CTxInUndo& undo, CCoinsViewCache& view, const COutPoint& out);
 
 /** Transaction validation functions */
 
@@ -486,6 +501,12 @@ void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, int nHeight);
 bool CheckTransaction(const CTransaction& tx, CValidationState& state,
                       ProofVerifier& verifier);
 bool CheckTransactionWithoutProofVerification(const CTransaction& tx, CValidationState &state);
+
+/**
+ * The reject reason for a rule of Common's `check_v7_transaction_rules`, as
+ * `v7::Tx::check_rules` reports it. Each rule has its own reason.
+ */
+const char* V7RuleRejectReason(v7::RuleCode code);
 
 namespace Consensus {
 
@@ -506,11 +527,14 @@ bool CheckTxShieldedInputs(
     int dosLevel);
 
 /**
- * Check whether all inputs of this transaction are valid (no double spends and amounts)
+ * Check whether all inputs of this transaction are valid (no double spends, coin kinds,
+ * coinbase maturity and shielding, amounts, and the transparent delta of a v7 transaction).
  * This does not modify the UTXO set. This does not check scripts and sigs.
+ * If pTxFee is not NULL, sets it to the transaction's fee: the negated fee delta of a v7
+ * transaction, and the value in less the value out otherwise.
  * Preconditions: tx.IsCoinBase() is false.
  */
-bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, const Consensus::Params& consensusParams);
+bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, const Consensus::Params& consensusParams, CAmount* pTxFee = nullptr);
 
 } // namespace Consensus
 
@@ -527,8 +551,8 @@ bool IsFinalTx(const CTransaction &tx, int nBlockHeight, int64_t nBlockTime);
 bool IsExpiredTx(const CTransaction &tx, int nBlockHeight);
 
 /**
- * Check if transaction is expiring soon.  If yes, not propagating the transaction
- * can help DoS mitigation.  This is not consensus critical.
+ * Check if transaction is expiring soon. The wallet reports such a transaction as
+ * "expiringsoon". The mempool still accepts and relays it, as Zakura does.
  */
 bool IsExpiringSoonTx(const CTransaction &tx, int nNextBlockHeight);
 
@@ -547,6 +571,20 @@ bool CheckFinalTx(const CTransaction &tx, int flags = -1);
  */
 class CScriptCheck
 {
+public:
+    /** The input that a check verifies, and the verifier that runs it. */
+    enum class Kind : uint8_t {
+        /** A legacy input of a v1 to v6 transaction, in the C++ interpreter. */
+        Legacy,
+        /**
+         * A legacy input of a v7 transaction, in Common's interpreter with fixed flags
+         * (ZIP 248; decision D-9).
+         */
+        V7Legacy,
+        /** A PQ input of a v7 transaction, by Common (ZIP 273). `nIn` is its PQ index. */
+        Pq,
+    };
+
 private:
     CScript scriptPubKey;
     CAmount amount;
@@ -559,12 +597,30 @@ private:
     // We store a pointer instead of a reference here, to allow it to be null for
     // performance reasons (enabling fast swaps in CCheckQueue::Loop).
     PrecomputedTransactionData *txdata;
+    Kind kind;
+    /**
+     * Set when a v7 check could not run: its digests were unavailable or Rust panicked.
+     * That is a local failure, not an invalid input (decision D-16).
+     */
+    bool localFailure;
+    /** If set, a local failure also sets this flag, which outlives the check queue. */
+    std::atomic<bool>* localFailureFlag;
 
 public:
-    CScriptCheck(): amount(0), ptxTo(0), nIn(0), nFlags(0), cacheStore(false), consensusBranchId(0), error(SCRIPT_ERR_UNKNOWN_ERROR) {}
+    CScriptCheck(): amount(0), ptxTo(0), nIn(0), nFlags(0), cacheStore(false), consensusBranchId(0), error(SCRIPT_ERR_UNKNOWN_ERROR), txdata(nullptr), kind(Kind::Legacy), localFailure(false), localFailureFlag(nullptr) {}
     CScriptCheck(const CCoins& txFromIn, const CTransaction& txToIn, unsigned int nInIn, unsigned int nFlagsIn, bool cacheIn, uint32_t consensusBranchIdIn, PrecomputedTransactionData* txdataIn) :
         scriptPubKey(txFromIn.vout[txToIn.vin[nInIn].prevout.n].scriptPubKey), amount(txFromIn.vout[txToIn.vin[nInIn].prevout.n].nValue),
-        ptxTo(&txToIn), nIn(nInIn), nFlags(nFlagsIn), cacheStore(cacheIn), consensusBranchId(consensusBranchIdIn), error(SCRIPT_ERR_UNKNOWN_ERROR), txdata(txdataIn) { }
+        ptxTo(&txToIn), nIn(nInIn), nFlags(nFlagsIn), cacheStore(cacheIn), consensusBranchId(consensusBranchIdIn), error(SCRIPT_ERR_UNKNOWN_ERROR), txdata(txdataIn),
+        kind(Kind::Legacy), localFailure(false), localFailureFlag(nullptr) { }
+
+    /**
+     * A check of the legacy input `nInIn` of the v7 transaction `txToIn`, which spends a
+     * coin in `txFromIn`. It reads the input's digest from `txdataIn->v7Precomputed`.
+     */
+    static CScriptCheck V7Legacy(const CCoins& txFromIn, const CTransaction& txToIn, unsigned int nInIn, PrecomputedTransactionData* txdataIn);
+
+    /** A check of the PQ input `pqIndex` of the v7 transaction `txToIn`. */
+    static CScriptCheck Pq(const CTransaction& txToIn, unsigned int pqIndex, PrecomputedTransactionData* txdataIn);
 
     bool operator()();
 
@@ -578,9 +634,15 @@ public:
         std::swap(consensusBranchId, check.consensusBranchId);
         std::swap(error, check.error);
         std::swap(txdata, check.txdata);
+        std::swap(kind, check.kind);
+        std::swap(localFailure, check.localFailure);
+        std::swap(localFailureFlag, check.localFailureFlag);
     }
 
     ScriptError GetScriptError() const { return error; }
+    Kind GetKind() const { return kind; }
+    bool IsLocalFailure() const { return localFailure; }
+    void SetLocalFailureFlag(std::atomic<bool>* flag) { localFailureFlag = flag; }
 };
 
 bool GetSpentIndex(CSpentIndexKey &key, CSpentIndexValue &value);
@@ -589,6 +651,13 @@ bool GetAddressIndex(const uint160& addressHash, int type,
         int start = 0, int end = 0);
 bool GetAddressUnspent(const uint160& addressHash, int type,
         std::vector<CAddressUnspentDbEntry>& unspentOutputs);
+/** Reads the PQ address index rows of a PQ lookup key (nu8-338). */
+bool GetPqAddressIndex(const CPqLookupKey& key,
+        std::vector<CPqAddressIndexDbEntry>& addressIndex,
+        int start = 0, int end = 0);
+/** Reads the unspent PQ coins of a PQ lookup key (nu8-338). */
+bool GetPqAddressUnspent(const CPqLookupKey& key,
+        std::vector<CPqAddressUnspentDbEntry>& unspentOutputs);
 bool GetTimestampIndex(unsigned int high, unsigned int low, bool fActiveOnly,
     std::vector<std::pair<uint256, unsigned int> > &hashes);
 
@@ -621,6 +690,61 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state,
                           const CChainParams& chainparams,
                           CBlockIndex *pindexPrev,
                           bool fCheckTransactions);
+
+/**
+ * What a ZIP 248 v7 coinbase transaction states about its block's issuance and fees.
+ * Zakura derives the same amounts in `V7CoinbaseIssuance`
+ * (zakura-chain/src/parameters/network/subsidy/v7_coinbase.rs).
+ */
+struct V7CoinbaseIssuance {
+    /** `blockSubsidy`: the block subsidy, including the ZIP 237 reissuance bonus. */
+    CAmount blockSubsidy = 0;
+    /**
+     * `mLockboxDeposits`: what the funding streams deposit into each lockbox, as
+     * (lockboxId, value) pairs, one per nonzero deposit, in ascending lockboxId.
+     */
+    std::vector<std::pair<uint32_t, CAmount>> lockboxDeposits;
+    /** The fees of the block's other transactions before ZIP 235; the fee delta. */
+    CAmount fees = 0;
+    /** `NSMFeeContribution(height)`: the part of `fees` that ZIP 235 removes. */
+    CAmount nsmFeeContribution = 0;
+
+    /**
+     * The coinbase delta: `blockSubsidy` less the deposits and `nsmFeeContribution`. It
+     * can be negative.
+     */
+    CAmount CoinbaseDelta() const;
+};
+
+/**
+ * Returns what a v7 coinbase transaction states for the block at `nHeight`, whose block
+ * subsidy is `blockSubsidy` (0 to MAX_MONEY) and whose other transactions pay `fees`
+ * (0 to MAX_MONEY).
+ */
+V7CoinbaseIssuance GetV7CoinbaseIssuance(
+    const Consensus::Params& params, int nHeight, CAmount blockSubsidy, CAmount fees);
+
+/**
+ * Checks that the coinbase transaction of the block at `nHeight` claims what the block
+ * issues: its total output value plus the lockbox change must equal `blockSubsidy` plus
+ * the miner's ZIP 235 share of `fees` from NU6, and must not exceed it before NU6. A v7
+ * coinbase transaction must also state the block height, `blockSubsidy`, the lockbox
+ * deposits, `fees` and its coinbase delta, as GetV7CoinbaseIssuance gives them (ZIP 248).
+ *
+ * `blockSubsidy` includes the ZIP 237 reissuance bonus, `fees` (0 to MAX_MONEY) is the
+ * total fee of the block's other transactions, and `lockboxValue` is the block's net
+ * change to both lockboxes: the funding stream deposits into the deferred lockbox
+ * (`totalDeferredOutput`) and the FDLDF lockbox (`totalFDLDFOutput`, ZIP 1018), less any
+ * ZIP 271 disbursement.
+ */
+bool CheckCoinbaseClaim(
+    const CTransaction& coinbase,
+    int nHeight,
+    CAmount blockSubsidy,
+    CAmount fees,
+    CAmount lockboxValue,
+    const Consensus::Params& params,
+    CValidationState& state);
 
 /**
  * How a given block should be checked.

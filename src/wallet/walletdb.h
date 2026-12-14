@@ -11,6 +11,7 @@
 #include "wallet/db.h"
 #include "key.h"
 #include "keystore.h"
+#include "wallet/pq_wallet.h"
 #include "zcash/Address.hpp"
 #include "zcash/address/zip32.h"
 
@@ -352,6 +353,10 @@ class CSerializeRecipientAddress {
                 [&](const libzcash::OrchardRawAddress& orchardAddr) {
                     ReceiverTypeSer(libzcash::ReceiverType::Orchard).Serialize(s);
                     s << orchardAddr;
+                },
+                [&](const libzcash::PqTransparentReceiver& pq) {
+                    ReceiverTypeSer(libzcash::ReceiverType::PQ).Serialize(s);
+                    s << pq;
                 }
             });
         }
@@ -383,6 +388,12 @@ class CSerializeRecipientAddress {
                 case libzcash::ReceiverType::Orchard: {
                     auto orchardAddr = libzcash::OrchardRawAddress::Read(s);
                     recipient = orchardAddr;
+                    break;
+                }
+                case libzcash::ReceiverType::PQ: {
+                    libzcash::PqTransparentReceiver pq;
+                    s >> pq;
+                    recipient = pq;
                     break;
                 }
             }
@@ -483,6 +494,15 @@ public:
     bool WriteUnifiedAccountMetadata(const ZcashdUnifiedAccountMetadata& keymeta);
     bool WriteUnifiedFullViewingKey(const libzcash::UnifiedFullViewingKey& ufvk);
     bool WriteUnifiedAddressMetadata(const ZcashdUnifiedAddressMetadata& addrmeta);
+
+    /// ZIP 333 PQ keys (wd-4). These record types are new, so a wallet that never
+    /// derives a PQ key keeps opening in older binaries. The wallet raises `minversion`
+    /// to `FEATURE_PQ` before it writes the first of them. `pqsigcount` holds the
+    /// signatures each key has published (wd-13).
+    bool WritePqAccount(const libzcash::SeedFingerprint& seedFp, libzcash::AccountId account, const PqAccount& pqAccount);
+    bool WritePqKey(const PqKeyRecord& record);
+    bool WritePqIssued(const PqKeyOrigin& origin, const PqIssuance& issuance);
+    bool WritePqSigCount(const PqKeyOrigin& origin, const PqSigCount& count);
 
     static void IncrementUpdateCounter();
     static unsigned int GetUpdateCounter();

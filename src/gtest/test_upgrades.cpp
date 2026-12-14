@@ -46,7 +46,9 @@ TEST(UpgradeTable, Complete) {
     }
     EXPECT_EQ(NetworkUpgradeInfo[Consensus::UPGRADE_NU7].nBranchId, 0x77190ad9);
     EXPECT_EQ(NetworkUpgradeInfo[Consensus::UPGRADE_NU7].strName, "NU7");
-    EXPECT_EQ(Consensus::UPGRADE_NU7 + 1, Consensus::UPGRADE_ZFUTURE);
+    EXPECT_EQ(NetworkUpgradeInfo[Consensus::UPGRADE_NU8].nBranchId, 0x42e13092);
+    EXPECT_EQ(NetworkUpgradeInfo[Consensus::UPGRADE_NU8].strName, "NU8");
+    EXPECT_EQ(Consensus::UPGRADE_NU8 + 1, Consensus::UPGRADE_ZFUTURE);
     EXPECT_EQ(NetworkUpgradeInfo[Consensus::UPGRADE_ZFUTURE].nBranchId, 0xffffffff);
 
     // ZIP 204: NU7 is 170190 on Mainnet and 170180 on Testnet and Regtest.

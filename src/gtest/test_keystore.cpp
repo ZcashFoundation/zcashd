@@ -630,5 +630,37 @@ TEST(KeystoreTests, AddTransparentReceiverForUnifiedAddress) {
     EXPECT_EQ(ufvkmeta.value().GetUFVKId(), ufvkid);
 }
 
+TEST(KeystoreTests, AddInternalTransparentAddressForUFVK) {
+    SelectParams(CBaseChainParams::TESTNET);
+    CBasicKeyStore keyStore;
+
+    auto seed = MnemonicSeed::Random(SLIP44_TESTNET_TYPE);
+    auto usk = ZcashdUnifiedSpendingKey::ForAccount(seed, SLIP44_TESTNET_TYPE, 0);
+    ASSERT_TRUE(usk.has_value());
+
+    auto ufvk = usk.value().ToFullViewingKey();
+    auto zufvk = ZcashdUnifiedFullViewingKey::FromUnifiedFullViewingKey(Params(), ufvk);
+    auto ufvkid = zufvk.GetKeyID();
+    ASSERT_TRUE(keyStore.AddUnifiedFullViewingKey(zufvk));
+
+    auto internalChange = zufvk.GetTransparentKey().value().GetChangeAddress(diversifier_index_t(0));
+    ASSERT_TRUE(internalChange.has_value());
+    EXPECT_FALSE(keyStore.GetUFVKIdForInternalTransparentAddress(internalChange.value()).has_value());
+
+    EXPECT_TRUE(keyStore.AddInternalTransparentAddressForUFVK(ufvkid, internalChange.value()));
+    EXPECT_EQ(keyStore.GetUFVKIdForInternalTransparentAddress(internalChange.value()), ufvkid);
+
+    // Internal transparent addresses must stay out of the external receiver metadata map so
+    // GetUFVKIdForAddress's IsExternalAddress() invariant is preserved.
+    EXPECT_FALSE(keyStore.GetUFVKMetadataForReceiver(internalChange.value()).has_value());
+
+    auto addrPair = std::get<std::pair<UnifiedAddress, diversifier_index_t>>(
+        zufvk.FindAddress(diversifier_index_t(0), {ReceiverType::Sapling}));
+    UnifiedAddress mixedUa;
+    mixedUa.AddReceiver(addrPair.first.GetSaplingReceiver().value());
+    mixedUa.AddReceiver(internalChange.value());
+    EXPECT_EQ(keyStore.GetUFVKIdForAddress(mixedUa), ufvkid);
+}
+
 
 #endif

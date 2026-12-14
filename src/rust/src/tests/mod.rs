@@ -9,6 +9,7 @@ mod key_components;
 mod mmr;
 mod notes;
 mod nu7;
+mod nu8;
 mod signatures;
 mod zip339;
 

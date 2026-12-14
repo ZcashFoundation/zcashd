@@ -38,6 +38,16 @@ public:
 
     std::string EncodePaymentAddress(const libzcash::PaymentAddress& zaddr) const;
     std::optional<libzcash::PaymentAddress> DecodePaymentAddress(const std::string& str) const;
+
+    /**
+     * Decodes a PQ lookup string through Common `pq_lookup::parse`: a Revision 2 `tu`
+     * address whose only data item is one post-quantum receiver. Address Expiry items are
+     * ignored, as Common ignores them for lookups.
+     */
+    std::optional<libzcash::PqTransparentReceiver> DecodePqLookup(const std::string& str) const;
+
+    /** Encodes the canonical PQ lookup string of a receiver (Common `pq_lookup::encode`). */
+    std::string EncodePqLookup(const libzcash::PqTransparentReceiver& receiver) const;
     bool IsValidPaymentAddressString(const std::string& str) const;
     std::string EncodeTexAddress(const CKeyID& p2pkhAddr) const;
 

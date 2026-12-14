@@ -93,7 +93,7 @@ TEST(NU7Subsidy, MainnetSchedule) {
     EXPECT_EQ(params.GetBlockSubsidy(nu7), 52083333);
     EXPECT_EQ(params.GetBlockSubsidy(6132389), 52083333);
     EXPECT_EQ(params.GetBlockSubsidy(6132390), 26041666);
-    EXPECT_EQ(params.vFundingStreams[Consensus::FS_FPF_ZCG_H3]->GetEndHeight(), 6132390);
+    EXPECT_EQ(params.vFundingStreams[Consensus::FS_FPF_ZCG_H3]->GetEndHeight(), 3685000);
     EXPECT_EQ(params.vFundingStreams[Consensus::FS_CCF_H3]->GetEndHeight(), 6132390);
     EXPECT_EQ(StreamValue(params, Consensus::FS_FPF_ZCG_H3, nu7), 4166666);
     EXPECT_EQ(StreamValue(params, Consensus::FS_CCF_H3, nu7), 6249999);
@@ -111,7 +111,7 @@ TEST(NU7Subsidy, MainnetSchedule) {
     for (int height : {nu7 - 1, nu7, 3612389}) {
         EXPECT_EQ(std::get<CScript>(stream.Recipient(params, height)), oldRecipient) << height;
     }
-    for (int height : {3612390, 6132389}) {
+    for (int height : {3612390, 3684999}) {
         EXPECT_EQ(std::get<CScript>(stream.Recipient(params, height)), newRecipient) << height;
     }
 }

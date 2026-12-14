@@ -2,7 +2,7 @@ dnl require autoconf 2.60 (AS_ECHO/AS_ECHO_N)
 AC_PREREQ([2.60])
 define(_CLIENT_VERSION_MAJOR, 6)
 define(_CLIENT_VERSION_MINOR, 20)
-define(_CLIENT_VERSION_REVISION, 0)
+define(_CLIENT_VERSION_REVISION, 2)
 define(_CLIENT_VERSION_BUILD, 50)
 define(_ZC_BUILD_VAL, m4_if(m4_eval(_CLIENT_VERSION_BUILD < 25), 1, m4_incr(_CLIENT_VERSION_BUILD), m4_eval(_CLIENT_VERSION_BUILD < 50), 1, m4_eval(_CLIENT_VERSION_BUILD - 24), m4_eval(_CLIENT_VERSION_BUILD == 50), 1, , m4_eval(_CLIENT_VERSION_BUILD - 50)))
 define(_CLIENT_VERSION_SUFFIX, m4_if(m4_eval(_CLIENT_VERSION_BUILD < 25), 1, _CLIENT_VERSION_REVISION-beta$1, m4_eval(_CLIENT_VERSION_BUILD < 50), 1, _CLIENT_VERSION_REVISION-rc$1, m4_eval(_CLIENT_VERSION_BUILD == 50), 1, _CLIENT_VERSION_REVISION, _CLIENT_VERSION_REVISION-$1)))
@@ -151,6 +151,18 @@ AC_ARG_ENABLE([hardening],
   [do not attempt to harden the resulting executables (default is to harden when possible)])],
   [use_hardening=$enableval],
   [use_hardening=auto])
+
+AC_ARG_ENABLE([nu8diff],
+  [AS_HELP_STRING([--enable-nu8diff],
+  [build libzcashd_nu8diff.so, the test-only C ABI library for NU8 differential fuzzing; requires --disable-hardening (default is no)])],
+  [use_nu8diff=$enableval],
+  [use_nu8diff=no])
+
+AC_ARG_ENABLE([nu8diff-coverage],
+  [AS_HELP_STRING([--enable-nu8diff-coverage],
+  [compile the C++ for libzcashd_nu8diff.so with libFuzzer coverage (-fsanitize=fuzzer-no-link), and build only the library with "make -C src nu8diff"; requires --enable-nu8diff (default is no)])],
+  [use_nu8diff_coverage=$enableval],
+  [use_nu8diff_coverage=no])
 
 AC_ARG_ENABLE([reduce-exports],
   [AS_HELP_STRING([--enable-reduce-exports],
@@ -568,7 +580,10 @@ case $host in
 
      ZC_REQUIRE_TOOL(WINDRES, windres)
 
-     CORE_CPPFLAGS="$CORE_CPPFLAGS -DSECP256K1_STATIC"
+     dnl The C++ code links src/secp256k1 statically. Nothing substitutes CORE_CPPFLAGS,
+     dnl so the define goes into CPPFLAGS. Without it, secp256k1.h marks every function
+     dnl dllimport.
+     CPPFLAGS="$CPPFLAGS -DSECP256K1_STATIC"
 
      CPPFLAGS="$CPPFLAGS -D_MT -DWIN32 -D_WINDOWS -DBOOST_THREAD_USE_LIB -D_WIN32_WINNT=0x0601 -D_WIN32_IE=0x0501 -DWIN32_LEAN_AND_MEAN"
 
@@ -721,6 +736,61 @@ fi
 if test x$use_fuzz_main == xyes; then
     CFLAGS="$CFLAGS -DZCASH_FUZZ=1"
     CXXFLAGS="$CXXFLAGS -DZCASH_FUZZ=1"
+fi
+
+NU8DIFF_CXX_LIBS=
+dnl libzcashd_nu8diff.so links every object into one shared library, so every object
+dnl needs -fPIC, and the PIE flags of a hardened build must stay out.
+if test x$use_nu8diff = xyes; then
+  if test x$TARGET_OS != xlinux; then
+    AC_MSG_ERROR([--enable-nu8diff is supported only on Linux])
+  fi
+  if test x$use_hardening != xno; then
+    AC_MSG_ERROR([--enable-nu8diff requires --disable-hardening])
+  fi
+  CFLAGS="$CFLAGS -fPIC"
+  CXXFLAGS="$CXXFLAGS -fPIC"
+
+  dnl Probe the C++ standard/ABI library flags for linking libzcashd_nu8diff.so.
+  dnl TSan does not support -static-libstdc++, and -lc++abi is only used with libc++.
+  case $use_sanitizers in
+    *thread*)
+      ;;
+    *)
+      AX_CHECK_LINK_FLAG([-static-libstdc++],
+        [NU8DIFF_CXX_LIBS="$NU8DIFF_CXX_LIBS -static-libstdc++"],
+        [],
+        [-shared],
+        [AC_LANG_PROGRAM([[#include <stdexcept>]], [[try { throw std::runtime_error(""); } catch (const std::exception&) {}]])])
+      ;;
+  esac
+  AC_MSG_CHECKING([whether C++ standard library is libc++])
+  AC_COMPILE_IFELSE(
+    [AC_LANG_PROGRAM([[#include <cstddef>
+#ifndef _LIBCPP_VERSION
+#error not libcxx
+#endif]], [[]])],
+    [nu8diff_use_libcxx=yes],
+    [nu8diff_use_libcxx=no])
+  AC_MSG_RESULT([$nu8diff_use_libcxx])
+  if test x$nu8diff_use_libcxx = xyes; then
+    AX_CHECK_LINK_FLAG([-lc++abi],
+      [NU8DIFF_CXX_LIBS="$NU8DIFF_CXX_LIBS -lc++abi"],
+      [],
+      [-shared],
+      [AC_LANG_PROGRAM([[#include <stdexcept>]], [[try { throw std::runtime_error(""); } catch (const std::exception&) {}]])])
+  fi
+fi
+
+if test x$use_nu8diff_coverage = xyes; then
+  if test x$use_nu8diff != xyes; then
+    AC_MSG_ERROR([--enable-nu8diff-coverage requires --enable-nu8diff])
+  fi
+  dnl Not in CXXFLAGS: configure's link checks and zcashd's executables would then need
+  dnl the sanitizer runtime. src/Makefile.am adds it to the C++ objects only.
+  AX_CHECK_COMPILE_FLAG([-fsanitize=fuzzer-no-link],
+    [NU8DIFF_COVERAGE_CXXFLAGS="-fsanitize=fuzzer-no-link"],
+    [AC_MSG_ERROR([the C++ compiler does not accept -fsanitize=fuzzer-no-link])])
 fi
 
 if test x$use_hardening != xno; then
@@ -1174,6 +1244,8 @@ AM_CONDITIONAL([ENABLE_TESTS],[test x$BUILD_TEST = xyes])
 AM_CONDITIONAL([ENABLE_BENCH],[test x$use_bench = xyes])
 AM_CONDITIONAL([USE_LCOV],[test x$use_lcov = xyes])
 AM_CONDITIONAL([HARDEN],[test x$use_hardening = xyes])
+AM_CONDITIONAL([ENABLE_NU8DIFF],[test x$use_nu8diff = xyes])
+AM_CONDITIONAL([ENABLE_NU8DIFF_COVERAGE],[test x$use_nu8diff_coverage = xyes])
 AM_CONDITIONAL([ENABLE_SSE42],[test x$enable_sse42 = xyes])
 AM_CONDITIONAL([ENABLE_SSE41],[test x$enable_sse41 = xyes])
 AM_CONDITIONAL([ENABLE_AVX2],[test x$enable_avx2 = xyes])
@@ -1227,6 +1299,8 @@ AC_SUBST(EVENT_PTHREADS_LIBS)
 AC_SUBST(ZMQ_LIBS)
 AC_SUBST(HAVE_GMTIME_R)
 AC_SUBST(LIBZCASH_LIBS)
+AC_SUBST(NU8DIFF_COVERAGE_CXXFLAGS)
+AC_SUBST(NU8DIFF_CXX_LIBS)
 AC_SUBST(HAVE_FDATASYNC)
 AC_SUBST(HAVE_FULLFSYNC)
 AC_SUBST(HAVE_O_CLOEXEC)
@@ -1290,6 +1364,7 @@ echo "  sanitizers    = $use_sanitizers"
 echo "  debug enabled = $enable_debug"
 echo "  gprof enabled = $enable_gprof"
 echo "  werror        = $enable_werror"
+echo "  nu8diff       = $use_nu8diff (coverage: $use_nu8diff_coverage)"
 echo 
 echo "  target os     = $TARGET_OS"
 echo "  build os      = $BUILD_OS"

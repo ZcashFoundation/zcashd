@@ -169,6 +169,12 @@ const Consensus::Params& RegtestActivateNU7();
 /** Undoes RegtestActivateNU7 and selects Mainnet again. */
 void RegtestDeactivateNU7();
 
+/** Activates every upgrade through NU7 on regtest from genesis, and NU8 at the given height. */
+const Consensus::Params& RegtestActivateNU8(bool updatePow, int nu8ActivationHeight = Consensus::NetworkUpgrade::ALWAYS_ACTIVE);
+
+/** Undoes RegtestActivateNU8 and selects Mainnet again. */
+void RegtestDeactivateNU8();
+
 libzcash::SaplingExtendedSpendingKey GetTestMasterSaplingSpendingKey();
 
 CKey AddTestCKeyToKeyStore(CBasicKeyStore& keyStore);

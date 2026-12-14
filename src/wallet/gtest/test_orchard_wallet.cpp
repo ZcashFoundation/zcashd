@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 
 #include "consensus/validation.h"
+#include "core_io.h"
+#include "gtest/data/tx-orchard-pre-nu6.3.h"
 #include "gtest/utils.h"
 #include "random.h"
 #include "transaction_builder.h"
@@ -13,62 +15,49 @@
 
 using namespace libzcash;
 
-OrchardSpendingKey RandomOrchardSpendingKey() {
-    auto coinType = Params().BIP44CoinType() ;
+// Common proves Orchard only with the NU6.3 circuit (zakura-core/common #553), so these
+// tests read Orchard transactions that zcashd-compat built before NU6.3 and stored in
+// gtest/data/tx-orchard-pre-nu6.3.h.
 
-    auto seed = MnemonicSeed::Random(coinType);
+// Returns the Orchard spending key of account 0 for the seed with the given entropy. The
+// stored deposits pay keys 1 and 2.
+OrchardSpendingKey FixtureOrchardSpendingKey(unsigned char entropyByte) {
+    auto coinType = Params().BIP44CoinType();
+    auto seed = MnemonicSeed::FromEntropy(RawHDSeed(32, entropyByte), coinType).value();
     return OrchardSpendingKey::ForAccount(seed, coinType, 0);
 }
 
-CTransaction FakeOrchardTx(const OrchardSpendingKey& sk, libzcash::diversifier_index_t j) {
-    CBasicKeyStore keystore;
-    CKey tsk = AddTestCKeyToKeyStore(keystore);
-    auto scriptPubKey = GetScriptForDestination(tsk.GetPubKey().GetID());
-
-    auto fvk = sk.ToFullViewingKey();
-    auto ivk = fvk.ToIncomingViewingKey();
-    auto recipient = ivk.Address(j);
-    auto orchardAnchor = uint256();
-
-    // Create a shielding transaction from transparent to Orchard
-    // 0.0005 t-ZEC in, 0.0004 z-ZEC out, 0.0001 fee
-    auto builder = TransactionBuilder(Params(), 1, orchardAnchor, SaplingMerkleTree::empty_root(), &keystore);
-    builder.SetFee(10000);
-    builder.AddTransparentInput(COutPoint(uint256S("1234"), 0), scriptPubKey, 50000);
-    builder.AddOrchardOutput(std::nullopt, recipient, 40000, std::nullopt);
-
-    auto maybeTx = builder.Build();
-    EXPECT_TRUE(maybeTx.IsTx());
-    return maybeTx.GetTxOrThrow();
+CTransaction FixtureTx(const char* hex) {
+    CTransaction tx;
+    EXPECT_NO_THROW(DecodeHexTx(tx, hex));
+    return tx;
 }
 
 TEST(OrchardWalletTests, TxInvolvesMyNotes) {
     auto consensusParams = RegtestActivateNU5();
     OrchardWallet wallet;
 
-    // Add a new spending key to the wallet
-    auto sk = RandomOrchardSpendingKey();
+    // Add a spending key to the wallet.
+    auto sk = FixtureOrchardSpendingKey(1);
     wallet.AddSpendingKey(sk);
 
-    // Create a transaction sending to the default address for that
-    // spending key and add it to the wallet.
-    auto tx = FakeOrchardTx(sk, libzcash::diversifier_index_t(0));
+    // A transaction sending to the default address for that spending key.
+    auto tx = FixtureTx(txdataOrchardDepositNU5);
     wallet.AddNotesIfInvolvingMe(tx);
 
     // Check that we detect the transaction as ours
     EXPECT_TRUE(wallet.TxInvolvesMyNotes(tx.GetHash()));
 
-    // Create a transaction sending to a different diversified address
-    auto tx1 = FakeOrchardTx(sk, libzcash::diversifier_index_t(0xffffffffffffffff));
+    // A transaction sending to the same key at diversifier index 2^64 - 1.
+    auto tx1 = FixtureTx(txdataOrchardDepositMaxDiversifierNU5);
     wallet.AddNotesIfInvolvingMe(tx1);
 
     // Check that we also detect this transaction as ours
     EXPECT_TRUE(wallet.TxInvolvesMyNotes(tx1.GetHash()));
 
-    // Now generate a new key, and send a transaction to it without adding
-    // the key to the wallet; it should not be detected as ours.
-    auto skNotOurs = RandomOrchardSpendingKey();
-    auto tx2 = FakeOrchardTx(skNotOurs, libzcash::diversifier_index_t(0));
+    // A transaction sending to a key that the wallet does not hold; it should not be
+    // detected as ours.
+    auto tx2 = FixtureTx(txdataOrchardDepositOtherKeyNU5);
     wallet.AddNotesIfInvolvingMe(tx2);
     EXPECT_FALSE(wallet.TxInvolvesMyNotes(tx2.GetHash()));
 
@@ -87,10 +76,9 @@ TEST(OrchardWalletTests, SpendResolvesAnchorByAbsoluteHeight) {
     OrchardWallet wallet;
 
     // Receive a note into the wallet.
-    auto sk = RandomOrchardSpendingKey();
+    auto sk = FixtureOrchardSpendingKey(1);
     wallet.AddSpendingKey(sk);
-    libzcash::diversifier_index_t j(0);
-    auto txRecv = FakeOrchardTx(sk, j);
+    auto txRecv = FixtureTx(txdataOrchardDepositNU5);
     wallet.AddNotesIfInvolvingMe(txRecv);
 
     std::vector<OrchardNoteMetadata> notes;
@@ -112,12 +100,19 @@ TEST(OrchardWalletTests, SpendResolvesAnchorByAbsoluteHeight) {
     ASSERT_TRUE(wallet.AppendNoteCommitments(2, block2));
     uint256 anchorAtHeight2 = wallet.GetLatestAnchor();
 
-    // Connect several further blocks, each adding an unrelated Orchard commitment so
+    // Connect several further blocks, each adding unrelated Orchard commitments so
     // the tree root changes and the latest checkpoint moves well past height 2.
+    const char* unrelated[] = {
+        txdataOrchardDepositOtherKeyNU5,
+        txdataOrchardCoinbaseNU5,
+        txdataOrchardCoinbaseWithScriptSigNU5,
+        txdataTransparentToOrchardNU5,
+        txdataTransparentToOrchardNU6point1,
+    };
     for (int h = 3; h <= 7; h++) {
         CBlock block;
         block.vtx.resize(2);
-        block.vtx[1] = FakeOrchardTx(RandomOrchardSpendingKey(), j);
+        block.vtx[1] = FixtureTx(unrelated[h - 3]);
         ASSERT_TRUE(wallet.CheckpointNoteCommitmentTree(h));
         ASSERT_TRUE(wallet.AppendNoteCommitments(h, block));
     }
@@ -136,29 +131,15 @@ TEST(OrchardWalletTests, SpendResolvesAnchorByAbsoluteHeight) {
     RegtestDeactivateNU5();
 }
 
-// Builds a fresh Orchard-spending transaction under the currently-active consensus
-// parameters, so that its consensus branch id matches the active epoch (allowing the
-// same flow to be exercised under both NU5 and NU6.1).
-//
-// Uses `ASSERT_*` internally (which expand to conditional `return;`, returning only from this
-// helper, not the calling test); so callers must invoke it via `ASSERT_NO_FATAL_FAILURE(...)`
-// for a failed assumption to abort the test rather than continue with an unset `outTx`.
-void BuildOrchardSpend(CTransaction& outTx) {
+// GetSpendInfo needs the note's commitment in the wallet's tree.
+TEST(OrchardWalletTests, SpendInfoNeedsWitnessedNote) {
+    auto consensusParams = RegtestActivateNU5();
     OrchardWallet wallet;
-    auto sk = RandomOrchardSpendingKey();
+    auto sk = FixtureOrchardSpendingKey(1);
     wallet.AddSpendingKey(sk);
 
-    // Create a transaction sending to the default address for that
-    // spending key and add it to the wallet.
-    libzcash::diversifier_index_t j(0);
-    auto txRecv = FakeOrchardTx(sk, j);
+    auto txRecv = FixtureTx(txdataOrchardDepositNU5);
     wallet.AddNotesIfInvolvingMe(txRecv);
-
-    // Generate a recipient.
-    auto recipient = RandomOrchardSpendingKey()
-        .ToFullViewingKey()
-        .ToIncomingViewingKey()
-        .Address(j);
 
     // Select the one note in the wallet for spending.
     std::vector<OrchardNoteMetadata> notes;
@@ -187,27 +168,19 @@ void BuildOrchardSpend(CTransaction& outTx) {
     auto spendInfo = wallet.GetSpendInfo(notes, wallet.GetLatestAnchor(), 2);
     ASSERT_EQ(spendInfo[0].second.Value(), 40000);
 
-    // Get the root of the commitment tree.
-    OrchardMerkleFrontier tree;
-    tree.AppendBundle(txRecv.GetOrchardBundle());
+    RegtestDeactivateNU5();
+}
 
-    // Create an Orchard-only transaction
-    // 0.0004 z-ZEC in, 0.00025 z-ZEC out, default fee, 0.00014 z-ZEC change
-    auto builder = TransactionBuilder(Params(), 2, tree.root(), SaplingMerkleTree::empty_root());
-    ASSERT_TRUE(builder.AddOrchardSpend(sk, std::move(spendInfo[0].second)));
-    builder.AddOrchardOutput(std::nullopt, recipient, 25000, std::nullopt);
-    auto maybeTx = builder.Build();
-    ASSERT_TRUE(maybeTx.IsTx());
-
-    auto tx = maybeTx.GetTxOrThrow();
-    ASSERT_EQ(tx.vin.size(), 0);
-    ASSERT_EQ(tx.vout.size(), 0);
-    ASSERT_EQ(tx.vJoinSplit.size(), 0);
-    ASSERT_EQ(tx.GetSaplingSpendsCount(), 0);
-    ASSERT_EQ(tx.GetSaplingOutputsCount(), 0);
-    ASSERT_TRUE(tx.GetOrchardBundle().IsPresent());
-    ASSERT_EQ(tx.GetOrchardBundle().GetValueBalance(), 1000);
-    outTx = tx;
+// Checks the shape of a stored Orchard-only spend:
+// 0.0004 z-ZEC in, 0.00025 z-ZEC out, default fee, 0.00014 z-ZEC change.
+void CheckOrchardSpendShape(const CTransaction& tx) {
+    EXPECT_EQ(tx.vin.size(), 0);
+    EXPECT_EQ(tx.vout.size(), 0);
+    EXPECT_EQ(tx.vJoinSplit.size(), 0);
+    EXPECT_EQ(tx.GetSaplingSpendsCount(), 0);
+    EXPECT_EQ(tx.GetSaplingOutputsCount(), 0);
+    EXPECT_TRUE(tx.GetOrchardBundle().IsPresent());
+    EXPECT_EQ(tx.GetOrchardBundle().GetValueBalance(), 1000);
 }
 
 // Sets `outBytes` to the v5 serialization of `tx` with its Orchard proof padded by one byte,
@@ -279,16 +252,16 @@ bool TryDeserializeTx(const std::vector<unsigned char>& bytes) {
     }
 }
 
-// These tests are here instead of test_transaction_builder.cpp because they depend
-// on OrchardWallet, which only exists if the wallet is compiled in.
+// These tests are here instead of test_transaction_builder.cpp because they once built
+// their transactions with OrchardWallet, which only exists if the wallet is compiled in.
 
 TEST(TransactionBuilder, OrchardToOrchardNU5) {
     LoadProofParameters();
 
     // Under NU5, the Orchard-spending transaction is accepted.
     auto consensusParams = RegtestActivateNU5();
-    CTransaction tx;
-    ASSERT_NO_FATAL_FAILURE(BuildOrchardSpend(tx));
+    auto tx = FixtureTx(txdataOrchardToOrchardNU5);
+    CheckOrchardSpendShape(tx);
 
     {
         CValidationState state;
@@ -302,11 +275,11 @@ TEST(TransactionBuilder, OrchardToOrchardNU5) {
 TEST(TransactionBuilder, OrchardToOrchardNU6point1) {
     LoadProofParameters();
 
-    // Under NU6.1, with the temporary Orchard-disabling soft fork activating at height 3,
-    // build a fresh (NU6.1) Orchard-spending transaction.
+    // Under NU6.1, with the temporary Orchard-disabling soft fork activating at height 2,
+    // check a stored NU6.1 Orchard-spending transaction.
     auto consensusParams = RegtestActivateNU6point1(false, 1, 2);
-    CTransaction tx;
-    ASSERT_NO_FATAL_FAILURE(BuildOrchardSpend(tx));
+    auto tx = FixtureTx(txdataOrchardToOrchardNU6point1);
+    CheckOrchardSpendShape(tx);
 
     // Before the soft-fork height the spend is still accepted...
     {
@@ -328,12 +301,12 @@ TEST(TransactionBuilder, OrchardToOrchardNU6point1) {
 TEST(TransactionBuilder, OrchardToOrchardNU6point2) {
     LoadProofParameters();
 
-    // Under NU6.2, build a fresh Orchard-spending transaction with a canonically-sized proof.
-    // NU6.2 is the active epoch from height 1, so the transaction's consensus branch id matches
-    // at the heights under test.
+    // Under NU6.2, check a stored Orchard-spending transaction with a canonically-sized
+    // proof. NU6.2 is the active epoch from height 1, so the transaction's consensus branch
+    // id matches at the heights under test.
     auto consensusParams = RegtestActivateNU6point2(false, 1);
-    CTransaction tx;
-    ASSERT_NO_FATAL_FAILURE(BuildOrchardSpend(tx));
+    auto tx = FixtureTx(txdataOrchardToOrchardNU6point2);
+    CheckOrchardSpendShape(tx);
 
     // A canonical-proof Orchard transaction is accepted under NU6.2.
     {
@@ -354,8 +327,7 @@ TEST(TransactionBuilder, OrchardNonCanonicalProofSizeRejectedFromNU6point2) {
     LoadProofParameters();
 
     auto consensusParams = RegtestActivateNU6point2(false, 1);
-    CTransaction tx;
-    ASSERT_NO_FATAL_FAILURE(BuildOrchardSpend(tx));
+    auto tx = FixtureTx(txdataOrchardToOrchardNU6point2);
 
     // The unmodified (canonical-proof) NU6.2 transaction deserializes.
     {
@@ -383,8 +355,7 @@ TEST(TransactionBuilder, OrchardNonCanonicalProofSizeAllowedBeforeNU6point2) {
     LoadProofParameters();
 
     auto consensusParams = RegtestActivateNU6point2(false, 1);
-    CTransaction tx;
-    ASSERT_NO_FATAL_FAILURE(BuildOrchardSpend(tx));
+    auto tx = FixtureTx(txdataOrchardToOrchardNU6point2);
 
     std::vector<unsigned char> tampered;
     ASSERT_NO_FATAL_FAILURE(MakeOrchardProofNonCanonicalBytes(tx, tampered));

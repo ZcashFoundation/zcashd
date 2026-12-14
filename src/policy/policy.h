@@ -23,6 +23,20 @@ static const unsigned int MAX_P2SH_SIGOPS = 15;
 /** The maximum number of sigops we're willing to relay/mine in a single tx */
 static const unsigned int MAX_STANDARD_TX_SIGOPS = MAX_BLOCK_SIGOPS/5;
 /**
+ * The maximum size in bytes of a standard PQ input script (ZIP 273 "Relay policy"): twenty
+ * signature pushes and the largest pushed body, rounded up to the next KiB. Zakura's
+ * `MAX_STANDARD_PQ_SCRIPTSIG_SIZE` (`zakura-script/src/standard.rs`). The interpreter
+ * already limits each PQ input to 20 signature checks, so relay needs no check limit.
+ */
+static const unsigned int MAX_STANDARD_PQ_SCRIPTSIG_SIZE = 163 * 1024;
+/**
+ * The maximum serialized size in bytes of a transaction that the mempool accepts, on every
+ * network (ZIP 273 "Relay policy"). Zakura's `DEFAULT_MAX_TRANSACTION_BYTES`
+ * (`zakurad/src/components/mempool/config.rs`): two fully signed 20-of-20 Bonsai inputs
+ * with a P2PKH output take 314,477 bytes.
+ */
+static const unsigned int MAX_MEMPOOL_TX_SIZE = 320000;
+/**
  * Standard script verification flags that standard transactions will comply
  * with. However scripts violating these flags may still be present in valid
  * blocks and we must accept those blocks.
@@ -39,6 +53,15 @@ static const unsigned int STANDARD_SCRIPT_VERIFY_FLAGS = MANDATORY_SCRIPT_VERIFY
 
 /** For convenience, standard but not mandatory verify flags. */
 static const unsigned int STANDARD_NOT_MANDATORY_VERIFY_FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS;
+
+/**
+ * The script verification flags with which the mempool checks the legacy inputs of v1 to
+ * v6 transactions: the flags that ConnectBlock uses, which Zakura uses in blocks and in its
+ * mempool (`zakura-script/src/lib.rs`). Zakura's mempool adds only the push-only, size and
+ * sigop gates of IsStandardTx, AreInputsStandard and MAX_STANDARD_TX_SIGOPS
+ * (`zakura-consensus/src/transaction.rs`). v7 inputs take fixed flags (CheckV7Inputs).
+ */
+static const unsigned int MEMPOOL_SCRIPT_VERIFY_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
 
 /**
  * The rate used to calculate the dust threshold, in zatoshis per 1000 bytes.

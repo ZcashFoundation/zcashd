@@ -251,6 +251,33 @@ bool CWalletDB::WriteUnifiedAddressMetadata(const ZcashdUnifiedAddressMetadata& 
     return Write(std::make_pair(std::string("unifiedaddrmeta"), addrmeta), 0x00);
 }
 
+bool CWalletDB::WritePqAccount(
+    const libzcash::SeedFingerprint& seedFp,
+    libzcash::AccountId account,
+    const PqAccount& pqAccount)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqaccount"), std::make_pair(seedFp, account)), pqAccount);
+}
+
+bool CWalletDB::WritePqKey(const PqKeyRecord& record)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqkey"), record.origin), record);
+}
+
+bool CWalletDB::WritePqIssued(const PqKeyOrigin& origin, const PqIssuance& issuance)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqissued"), origin), issuance);
+}
+
+bool CWalletDB::WritePqSigCount(const PqKeyOrigin& origin, const PqSigCount& count)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqsigcount"), origin), count);
+}
+
 //
 //
 //
@@ -882,8 +909,13 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 
             auto ua = libzcash::UnifiedAddress::Parse(Params(), rawUa);
             if (!ua.has_value()) {
-                strErr = "Error in wallet database: non-UnifiedAddress in recipientmapping";
-                return false;
+                // Common refuses a Revision 0 address that holds typecode 0x04, which
+                // Common 2.2.0 kept as an unknown receiver (D-18). The mapping only
+                // names the address a payment was sent to, and the transaction stays,
+                // so the wallet skips the mapping without a load error.
+                LogPrintf("LoadWallet: skipping recipientmapping for %s: Unified Address does not parse\n",
+                    txid.GetHex());
+                return true;
             }
 
             auto recipientReceiver = libzcash::RecipientAddressToReceiver(recipient);
@@ -894,6 +926,51 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             }
 
             pwallet->LoadRecipientMapping(txid, RecipientMapping(ua.value(), recipient));
+        }
+        else if (strType == "pqaccount")
+        {
+            std::pair<libzcash::SeedFingerprint, libzcash::AccountId> key;
+            ssKey >> key;
+            PqAccount pqAccount;
+            ssValue >> pqAccount;
+            if (!pwallet->LoadPqAccount(key.first, key.second, pqAccount)) {
+                strErr = "Error reading wallet database: LoadPqAccount failed";
+                return false;
+            }
+        }
+        else if (strType == "pqkey")
+        {
+            PqKeyRecord record;
+            ssKey >> record.origin;
+            ssValue >> record;
+            if (!pwallet->LoadPqKey(record)) {
+                strErr = "Error reading wallet database: LoadPqKey failed";
+                return false;
+            }
+        }
+        else if (strType == "pqissued")
+        {
+            PqKeyOrigin origin;
+            PqIssuance issuance;
+            ssKey >> origin;
+            ssValue >> issuance;
+            if (!pwallet->LoadPqIssued(origin, issuance)) {
+                strErr = "Error reading wallet database: LoadPqIssued failed";
+                return false;
+            }
+        }
+        else if (strType == "pqsigcount")
+        {
+            PqKeyOrigin origin;
+            PqSigCount count;
+            ssKey >> origin;
+            ssValue >> count;
+            pwallet->LoadPqSigCount(origin, count.count);
+        }
+        else if (strType == "minversion")
+        {
+            int nMinVersion;
+            ssValue >> nMinVersion;
         }
         else if (strType == "orchard_note_commitment_tree" || strType == "ironwood_note_commitment_tree")
         {
@@ -909,7 +986,11 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 
 static bool IsKeyType(string strType)
 {
+    // A lost PQ record would hide PQ coins or reissue a shown receiver, so it is as
+    // serious as a lost key.
     return (strType== "key" || strType == "wkey" ||
+            strType == "pqaccount" || strType == "pqkey" || strType == "pqissued" ||
+            strType == "pqsigcount" ||
             strType == "hdseed" || strType == "chdseed" ||
             strType == "mnemonicphrase" || strType == "cmnemonicphrase" ||
             strType == "mnemonichdchain" ||
@@ -1295,7 +1376,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, const std::string& filename, bool fOnlyKe
                 fReadOK = ReadKeyValue(&dummyWallet, ssKey, ssValue,
                                         wss, strType, strErr);
             }
-            if (!IsKeyType(strType))
+            if (!IsKeyType(strType) && strType != "minversion")
                 continue;
             if (!fReadOK)
             {

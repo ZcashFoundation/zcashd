@@ -481,6 +481,17 @@ void RegtestDeactivateNU7() {
     RegtestDeactivateNU6point3();
 }
 
+const Consensus::Params& RegtestActivateNU8(bool updatePow, int nu8ActivationHeight) {
+    RegtestActivateNU7(updatePow, Consensus::NetworkUpgrade::ALWAYS_ACTIVE);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_NU8, nu8ActivationHeight);
+    return Params().GetConsensus();
+}
+
+void RegtestDeactivateNU8() {
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_NU8, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    RegtestDeactivateNU7();
+}
+
 libzcash::SaplingExtendedSpendingKey GetTestMasterSaplingSpendingKey() {
     SecureString mnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art");
     auto seed{MnemonicSeed::ForPhrase(English, mnemonic).value()};

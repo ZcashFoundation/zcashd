@@ -3,6 +3,8 @@ use std::convert::TryFrom;
 use zcash_history::{Entry as MMREntry, Tree as MMRTree, Version, V1, V2, V3};
 use zcash_protocol::consensus::BranchId;
 
+use crate::ffi_guard::guard_result;
+
 #[cxx::bridge]
 mod ffi {
     struct Effect {
@@ -53,8 +55,10 @@ fn dispatch<S, T>(
     v1: impl FnOnce(S) -> T,
     v2: impl FnOnce(S) -> T,
     v3: impl FnOnce(S) -> T,
-) -> T {
-    match BranchId::try_from(cbranch).unwrap() {
+) -> Result<T, String> {
+    let branch_id = BranchId::try_from(cbranch)
+        .map_err(|_| format!("unknown consensus branch id {:#010x}", cbranch))?;
+    Ok(match branch_id {
         BranchId::Sprout
         | BranchId::Overwinter
         | BranchId::Sapling
@@ -62,9 +66,10 @@ fn dispatch<S, T>(
         | BranchId::Heartwood
         | BranchId::Canopy => v1(input),
         BranchId::Nu5 | BranchId::Nu6 | BranchId::Nu6_1 | BranchId::Nu6_2 => v2(input),
-        // Listed explicitly so that a new upgrade must choose its node format.
-        BranchId::Nu6_3 | BranchId::Nu7 => v3(input),
-    }
+        // Listed explicitly so that a new upgrade must choose its node format. NU8 keeps
+        // the V3 format, as Zakura does (`zakura-chain/src/history_tree.rs`).
+        BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => v3(input),
+    })
 }
 
 fn construct_mmr_tree<V: Version>(
@@ -100,7 +105,7 @@ fn construct_mmr_tree<V: Version>(
 ///
 /// `t_len` must be at least 1.
 ///
-/// Aborts if `cbranch` is not a valid consensus branch ID.
+/// Returns an error if `cbranch` is not a valid consensus branch ID.
 pub(crate) fn append(
     // Consensus branch id
     cbranch: u32,
@@ -115,13 +120,15 @@ pub(crate) fn append(
     // Return buffer for appended leaves, should be pre-allocated of ceiling(log2(t_len)) length
     buf_ret: &mut [[u8; zcash_history::MAX_NODE_DATA_SIZE]],
 ) -> Result<ffi::Effect, String> {
-    dispatch(
-        cbranch,
-        buf_ret,
-        |buf_ret| append_inner::<V1>(cbranch, t_len, indices, nodes, new_node_bytes, buf_ret),
-        |buf_ret| append_inner::<V2>(cbranch, t_len, indices, nodes, new_node_bytes, buf_ret),
-        |buf_ret| append_inner::<V3>(cbranch, t_len, indices, nodes, new_node_bytes, buf_ret),
-    )
+    guard_result("mmr::append", || {
+        dispatch(
+            cbranch,
+            buf_ret,
+            |buf_ret| append_inner::<V1>(cbranch, t_len, indices, nodes, new_node_bytes, buf_ret),
+            |buf_ret| append_inner::<V2>(cbranch, t_len, indices, nodes, new_node_bytes, buf_ret),
+            |buf_ret| append_inner::<V3>(cbranch, t_len, indices, nodes, new_node_bytes, buf_ret),
+        )?
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -176,7 +183,7 @@ fn append_inner<V: Version>(
 ///
 /// `t_len` must be at least 1.
 ///
-/// Aborts if `cbranch` is not a valid consensus branch ID.
+/// Returns an error if `cbranch` is not a valid consensus branch ID.
 pub(crate) fn remove(
     // Consensus branch id
     cbranch: u32,
@@ -189,13 +196,15 @@ pub(crate) fn remove(
     // Peaks count
     p_len: usize,
 ) -> Result<ffi::Effect, String> {
-    dispatch(
-        cbranch,
-        (),
-        |()| remove_inner::<V1>(cbranch, t_len, indices, nodes, p_len),
-        |()| remove_inner::<V2>(cbranch, t_len, indices, nodes, p_len),
-        |()| remove_inner::<V3>(cbranch, t_len, indices, nodes, p_len),
-    )
+    guard_result("mmr::remove", || {
+        dispatch(
+            cbranch,
+            (),
+            |()| remove_inner::<V1>(cbranch, t_len, indices, nodes, p_len),
+            |()| remove_inner::<V2>(cbranch, t_len, indices, nodes, p_len),
+            |()| remove_inner::<V3>(cbranch, t_len, indices, nodes, p_len),
+        )?
+    })
 }
 
 fn remove_inner<V: Version>(
@@ -228,18 +237,20 @@ fn remove_inner<V: Version>(
 
 /// Returns the hash of the given history tree node.
 ///
-/// Aborts if `cbranch` is not a valid consensus branch ID.
+/// Returns an error if `cbranch` is not a valid consensus branch ID.
 fn hash_node(
     cbranch: u32,
     node_bytes: &[u8; zcash_history::MAX_NODE_DATA_SIZE],
 ) -> Result<[u8; 32], String> {
-    dispatch(
-        cbranch,
-        (),
-        |()| hash_node_inner::<V1>(cbranch, node_bytes),
-        |()| hash_node_inner::<V2>(cbranch, node_bytes),
-        |()| hash_node_inner::<V3>(cbranch, node_bytes),
-    )
+    guard_result("mmr::hash_node", || {
+        dispatch(
+            cbranch,
+            (),
+            |()| hash_node_inner::<V1>(cbranch, node_bytes),
+            |()| hash_node_inner::<V2>(cbranch, node_bytes),
+            |()| hash_node_inner::<V3>(cbranch, node_bytes),
+        )?
+    })
 }
 
 fn hash_node_inner<V: Version>(
@@ -254,11 +265,27 @@ fn hash_node_inner<V: Version>(
 
 #[cfg(test)]
 mod tests {
-    use super::dispatch;
+    use super::{dispatch, hash_node};
+    use crate::ffi_guard::PANIC_PREFIX;
 
     /// NU7 adds no shielded pool, so its history nodes keep the V3 (Ironwood) format.
     #[test]
     fn nu7_history_nodes_use_v3() {
-        assert_eq!(dispatch(0x7719_0ad9, (), |_| 1, |_| 2, |_| 3), 3);
+        assert_eq!(dispatch(0x7719_0ad9, (), |_| 1, |_| 2, |_| 3), Ok(3));
+    }
+
+    /// NU8 adds no shielded pool either. Zakura starts the NU8 history tree with V3 nodes
+    /// (`zakura-chain/src/history_tree.rs:164,263`), so zcashd-compat must too.
+    #[test]
+    fn nu8_history_nodes_use_v3() {
+        assert_eq!(dispatch(0x42e1_3092, (), |_| 1, |_| 2, |_| 3), Ok(3));
+    }
+
+    #[test]
+    fn unknown_branch_id_returns_plain_error() {
+        assert!(dispatch(0xdead_beef, (), |_| 1, |_| 2, |_| 3).is_err());
+        let err = hash_node(0xdead_beef, &[0u8; zcash_history::MAX_NODE_DATA_SIZE]).unwrap_err();
+        assert!(!err.starts_with(PANIC_PREFIX), "unexpected panic: {}", err);
+        assert!(err.contains("0xdeadbeef"), "unexpected error: {}", err);
     }
 }

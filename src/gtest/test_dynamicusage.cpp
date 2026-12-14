@@ -14,6 +14,9 @@
 
 #include <optional>
 
+// Sapling bundle sizes below follow Common #638: each spend and output description holds
+// its value commitment as 32 bytes, not as a 160-byte Jubjub point.
+
 TEST(RecursiveDynamicUsageTests, TestTransactionTransparent)
 {
     auto consensusParams = RegtestActivateSapling();
@@ -47,7 +50,7 @@ TEST(RecursiveDynamicUsageTests, TestTransactionJoinSplit)
     // 2 vin + 1 vJoinSplit + 1 vShieldedOutput
     EXPECT_EQ(0, wtx.GetSaplingSpendsCount());
     EXPECT_EQ(1, wtx.GetSaplingOutputsCount());
-    EXPECT_EQ(160 + 1856 + 1200, RecursiveDynamicUsage(wtx));
+    EXPECT_EQ(160 + 1856 + 1072, RecursiveDynamicUsage(wtx));
 
     RegtestDeactivateSapling();
 }
@@ -73,7 +76,7 @@ TEST(RecursiveDynamicUsageTests, TestTransactionSaplingToSapling)
     // 1 vShieldedSpend + 2 vShieldedOutput
     EXPECT_EQ(1, tx.GetSaplingSpendsCount());
     EXPECT_EQ(2, tx.GetSaplingOutputsCount());
-    EXPECT_EQ(400 + 32 + 2520, RecursiveDynamicUsage(tx));
+    EXPECT_EQ(400 + 32 + 2136, RecursiveDynamicUsage(tx));
 
     RegtestDeactivateSapling();
 }
@@ -100,7 +103,7 @@ TEST(RecursiveDynamicUsageTests, TestTransactionTransparentToSapling)
     // 1 vin + 2 vShieldedOutput
     EXPECT_EQ(0, tx.GetSaplingSpendsCount());
     EXPECT_EQ(2, tx.GetSaplingOutputsCount());
-    EXPECT_EQ((96 + 128) + 2280, RecursiveDynamicUsage(tx));
+    EXPECT_EQ((96 + 128) + 2024, RecursiveDynamicUsage(tx));
 
     RegtestDeactivateSapling();
 }
@@ -126,7 +129,7 @@ TEST(RecursiveDynamicUsageTests, TestTransactionSaplingToTransparent)
     // 1 vShieldedSpend + 2 vShieldedOutput + 1 vout
     EXPECT_EQ(1, tx.GetSaplingSpendsCount());
     EXPECT_EQ(2, tx.GetSaplingOutputsCount());
-    EXPECT_EQ(400 + 2520 + 64 + 32, RecursiveDynamicUsage(tx));
+    EXPECT_EQ(400 + 2136 + 64 + 32, RecursiveDynamicUsage(tx));
 
     RegtestDeactivateSapling();
 }

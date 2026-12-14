@@ -291,12 +291,20 @@ debug_enable_at_height = 0
             assert "Coinbase funds can only be sent to a zaddr" in str(error), error
         else:
             raise AssertionError("Wallet spent coinbase to a transparent address")
+        # This build proves Orchard only with the NU6.3 circuit (zakura-core/common
+        # #553), so the older binary makes the historical Orchard shield.
+        sidecar.close()
+        start_wallet(sidecar, args.previous_zcashd, [f for f in flags if not f.startswith("-nuparams=77190ad9")])
         legacy = wallet("z_shieldcoinbase", mining, sweep, None, 1)
         legacy_result = result(legacy["opid"])
         assert legacy_result["status"] == "success", legacy_result
         historical_id = legacy_result["result"]["txid"]
         wait_for(lambda: historical_id in zakura("getrawmempool"), "Orchard shield before activation")
         mine(1)
+        sidecar.close()
+        start_wallet(sidecar, args.zcashd, flags)
+        wait_for(lambda: wallet("getbestblockhash") == zakura("getbestblockhash") and
+                 wallet("getblockchaininfo")["fullyNotified"], "wallet to sync the Orchard shield")
         historical = wallet("getrawtransaction", historical_id, 1)
         assert historical["version"] == 5 and historical["orchard"]["actions"]
         frozen = -historical["orchard"]["valueBalanceZat"]
@@ -580,8 +588,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zcashd", required=True, type=Path)
     parser.add_argument("--zakurad", required=True, type=Path)
-    parser.add_argument("--previous-zcashd", type=Path,
-                        help="Pre-feature compat binary with NU6.3 consensus support for the upgrade test")
+    parser.add_argument("--previous-zcashd", required=True, type=Path,
+                        help="Pre-feature compat binary with NU6.3 consensus support. It makes the "
+                             "historical Orchard shield and runs the upgrade test")
     parser.add_argument("--workdir", type=Path, help="Retain logs and regtest data in a fresh directory")
     args = parser.parse_args(argv)
     if args.workdir:

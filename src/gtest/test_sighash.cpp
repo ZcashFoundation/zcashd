@@ -44,8 +44,8 @@ static std::pair<CMutableTransaction, std::vector<CTxOut>> DummyV5Transaction() 
 // transaction after NU6.3.
 static std::pair<CMutableTransaction, std::vector<CTxOut>> DummyV6Transaction() {
     auto parts = DummyV5Transaction();
-    parts.first.nVersionGroupId = ZIP248_VERSION_GROUP_ID;
-    parts.first.nVersion = ZIP248_TX_VERSION;
+    parts.first.nVersionGroupId = V6_VERSION_GROUP_ID;
+    parts.first.nVersion = V6_TX_VERSION;
     parts.first.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU6_3].nBranchId;
     return parts;
 }

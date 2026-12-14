@@ -38,6 +38,9 @@ static inline size_t RecursiveDynamicUsage(const CTransaction& tx) {
     mem += tx.GetSaplingBundle().RecursiveDynamicUsage();
     mem += tx.GetOrchardBundle().RecursiveDynamicUsage();
     mem += tx.GetIronwoodBundle().RecursiveDynamicUsage();
+    if (tx.IsV7()) {
+        mem += tx.GetV7().RecursiveDynamicUsage();
+    }
     return mem;
 }
 
@@ -53,6 +56,9 @@ static inline size_t RecursiveDynamicUsage(const CMutableTransaction& tx) {
     mem += tx.saplingBundle.RecursiveDynamicUsage();
     mem += tx.orchardBundle.RecursiveDynamicUsage();
     mem += tx.ironwoodBundle.RecursiveDynamicUsage();
+    if (tx.v7Data) {
+        mem += tx.v7Data->RecursiveDynamicUsage();
+    }
     return mem;
 }
 

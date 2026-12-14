@@ -45,7 +45,9 @@ JSON_TEST_FILES = \
   test/data/sapling_key_components.json \
   test/data/unified_addrs.json \
   test/data/unified_full_viewing_keys.json \
-  test/data/zip0244.json
+  test/data/zip0244.json \
+  test/data/zip0248_pq.json \
+  test/data/zip0248_zakura.json
 
 RAW_TEST_FILES =
 
@@ -90,6 +92,19 @@ BITCOIN_TESTS =\
   test/net_tests.cpp \
   test/netbase_tests.cpp \
   test/nu7_chain_tests.cpp \
+  test/nu8_chain_setup.h \
+  test/nu8_chain_tests.cpp \
+  test/nu8_coinbase_tests.cpp \
+  test/nu8_coins_tests.cpp \
+  test/nu8_gate_tests.cpp \
+  test/nu8_link_tests.cpp \
+  test/nu8_mempool_tests.cpp \
+  test/nu8_pools_tests.cpp \
+  test/nu8_pq_spend.h \
+  test/nu8_rpc_tests.cpp \
+  test/nu8_rules_tests.cpp \
+  test/nu8_scripts_tests.cpp \
+  test/nu8_upgrade_tests.cpp \
   test/pmt_tests.cpp \
   test/pow_tests.cpp \
   test/prevector_tests.cpp \
@@ -111,6 +126,7 @@ BITCOIN_TESTS =\
   test/streams_tests.cpp \
   test/sync_tests.cpp \
   test/test_util.cpp \
+  test/testnet_fork_tests.cpp \
   test/test_util.h \
   test/torcontrol_tests.cpp \
   test/transaction_tests.cpp \
@@ -124,7 +140,8 @@ if ENABLE_WALLET
 BITCOIN_TESTS += \
   wallet/test/wallet_tests.cpp \
   wallet/test/crypto_tests.cpp \
-  wallet/test/rpc_wallet_tests.cpp
+  wallet/test/rpc_wallet_tests.cpp \
+  wallet/test/wallet_pq_chain_tests.cpp
 
 BITCOIN_TEST_SUITE += \
   wallet/test/wallet_test_fixture.cpp \

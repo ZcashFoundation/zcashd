@@ -25,10 +25,14 @@ static const int32_t SAPLING_MAX_TX_VERSION = 4;
 static const int32_t ZIP225_MIN_TX_VERSION = 5;
 /** The maximum allowed ZIP225 transaction version (network rule) */
 static const int32_t ZIP225_MAX_TX_VERSION = 5;
-/** The minimum allowed ZIP248 transaction version (network rule) */
-static const int32_t ZIP248_MIN_TX_VERSION = 6;
-/** The maximum allowed ZIP248 transaction version (network rule) */
-static const int32_t ZIP248_MAX_TX_VERSION = 6;
+/** The minimum allowed v6 transaction version (network rule) */
+static const int32_t V6_MIN_TX_VERSION = 6;
+/** The maximum allowed v6 transaction version (network rule) */
+static const int32_t V6_MAX_TX_VERSION = 6;
+/** The minimum allowed v7 (ZIP 248) transaction version (network rule) */
+static const int32_t V7_MIN_TX_VERSION = 7;
+/** The maximum allowed v7 (ZIP 248) transaction version (network rule) */
+static const int32_t V7_MAX_TX_VERSION = 7;
 /** The maximum allowed size for a serialized block, in bytes (network rule) */
 static const unsigned int MAX_BLOCK_SIZE = 2000000;
 /** The maximum allowed number of signature check operations in a block (network rule) */

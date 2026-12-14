@@ -26,7 +26,7 @@ use zcash_protocol::{consensus::BranchId, memo::MemoBytes, value::ZatBalance};
 use crate::{
     bridge::ffi::{self, OrchardUnauthorizedBundlePtr},
     transaction_ffi::{MapTransparent, TransparentAuth},
-    ORCHARD_PK_INSECURE, ORCHARD_PK_NU6_2, ORCHARD_PK_NU6_3,
+    ORCHARD_PK_NU6_3,
 };
 
 use orchard::circuit::OrchardCircuitVersion;
@@ -44,6 +44,11 @@ impl OrchardSpendInfo {
             note,
             merkle_path,
         }
+    }
+
+    /// The viewing key, the note and its Merkle path, for a builder that spends it.
+    pub(crate) fn into_parts(self) -> (FullViewingKey, Note, MerklePath) {
+        (self.fvk, self.note, self.merkle_path)
     }
 }
 
@@ -94,11 +99,15 @@ pub extern "C" fn orchard_builder_new(
         .map(|a| orchard::Anchor::from_bytes(*a).unwrap())
         .unwrap_or_else(|| MerkleHashOrchard::empty_root(32.into()).into());
     // The builder stamps this circuit version onto each action's circuit; the proving key
-    // passed to `orchard_unauthorized_bundle_prove_and_sign` must match.
-    Box::into_raw(Box::new(
-        Builder::new(bundle_type, bundle_version, flags, anchor)
-            .expect("failed to build Orchard bundle"),
-    ))
+    // passed to `orchard_unauthorized_bundle_prove_and_sign` must match. Common refuses to
+    // build a bundle before the NU6.3 circuit (Common #553), so the caller gets `null`.
+    match Builder::new(bundle_type, bundle_version, flags, anchor) {
+        Ok(builder) => Box::into_raw(Box::new(builder)),
+        Err(e) => {
+            error!("Failed to create Orchard builder: {}", e);
+            ptr::null_mut()
+        }
+    }
 }
 
 #[no_mangle]
@@ -220,31 +229,20 @@ pub extern "C" fn orchard_unauthorized_bundle_prove_and_sign(
 
     let mut rng = UnwrapErr(SysRng);
     // Prove against the key for the circuit version the bundle was built for (chosen in
-    // `orchard_builder_new`), which the bundle carries:
-    // - the Nu6.3 ironwood circuit (`ORCHARD_PK_NU6_3`)
-    // - the Nu6.2 fixed circuit (`ORCHARD_PK_NU6_2`)
-    // - the historical insecure circuit (`ORCHARD_PK_INSECURE`, reached only pre-NU6.2 on
-    // regtest).
-    // Reading the version from the bundle keeps it the single source of truth, so the
-    // proving key cannot disagree with the circuit the actions were built against.
-    let proof = match bundle.circuit_version() {
-        OrchardCircuitVersion::PostNu6_3 => bundle.create_proof(
-            ORCHARD_PK_NU6_3
-                .get()
-                .expect("Parameters not loaded: ORCHARD_PK_NU6_3 should have been initialized"),
-            &mut rng,
-        ),
-        OrchardCircuitVersion::FixedPostNu6_2 => bundle.create_proof(
-            ORCHARD_PK_NU6_2
-                .get()
-                .expect("Parameters not loaded: ORCHARD_PK_NU6_2 should have been initialized"),
-            &mut rng,
-        ),
-        OrchardCircuitVersion::InsecurePreNu6_2 => {
-            bundle.create_proof(&ORCHARD_PK_INSECURE, &mut rng)
+    // `orchard_builder_new`), which the bundle carries. Common proves only with the NU6.3
+    // circuit (Common #553), and `orchard_builder_new` refuses every earlier version.
+    let pk = match bundle.circuit_version() {
+        OrchardCircuitVersion::PostNu6_3 => ORCHARD_PK_NU6_3
+            .get()
+            .expect("Parameters not loaded: ORCHARD_PK_NU6_3 should have been initialized"),
+        version => {
+            error!("Orchard proving is not supported for circuit {:?}", version);
+            return std::ptr::null_mut();
         }
     };
-    let res = proof.and_then(|b| b.apply_signatures(rng, *sighash, &signing_keys));
+    let res = bundle
+        .create_proof(pk, &mut rng)
+        .and_then(|b| b.apply_signatures(rng, *sighash, &signing_keys));
 
     match res {
         Ok(signed) => Box::into_raw(Box::new(signed)),
@@ -307,38 +305,46 @@ pub(crate) fn shielded_signature_digest(
         type OrchardAuth = InProgress<Unproven, Unauthorized>;
     }
 
-    let txdata: TransactionData<Signable> =
-        if tx.version() == zcash_primitives::transaction::TxVersion::V6 {
-            // Each pool has a distinct digest in v6, even when both use the same circuit.
-            let (orchard, ironwood) = match orchard_bundle {
-                Some(bundle)
-                    if bundle.bundle_version().value_pool() == orchard::ValuePool::Ironwood =>
-                {
-                    (None, Some(bundle.clone()))
-                }
-                bundle => (bundle.cloned(), None),
-            };
-            TransactionData::from_parts_v6(
-                consensus_branch_id,
-                tx.lock_time(),
-                tx.expiry_height(),
-                tx.transparent_bundle()
-                    .cloned()
-                    .map(|b| b.map_authorization(f_transparent)),
-                sapling_bundle.bundle.clone(),
-                orchard,
-                ironwood,
-            )
-        } else {
-            tx.into_data().map_bundles(
-                |b| b.map(|b| b.map_authorization(f_transparent)),
-                |_| sapling_bundle.bundle.clone(),
-                |_| orchard_bundle.cloned(),
-            )
+    let txdata: TransactionData<Signable> = if tx.version()
+        == zcash_primitives::transaction::TxVersion::V6
+    {
+        // Each pool has a distinct digest in v6, even when both use the same circuit.
+        let (orchard, ironwood) = match orchard_bundle {
+            Some(bundle)
+                if bundle.bundle_version().value_pool() == orchard::ValuePool::Ironwood =>
+            {
+                (None, Some(bundle.clone()))
+            }
+            bundle => (bundle.cloned(), None),
         };
+        TransactionData::from_parts_v6(
+            consensus_branch_id,
+            tx.lock_time(),
+            tx.expiry_height(),
+            tx.transparent_bundle()
+                .cloned()
+                .map(|b| b.map_authorization(f_transparent)),
+            sapling_bundle.bundle.clone(),
+            orchard,
+            ironwood,
+        )
+    } else {
+        // zcashd builds no v7 transactions yet, so reject v7 regardless of
+        // whether it carries post-quantum parts.
+        if tx.version() == zcash_primitives::transaction::TxVersion::V7 || tx.pq_parts().is_some() {
+            return Err("v7 transactions are not supported".to_string());
+        }
+        tx.into_data().map_bundles(
+            |b| b.map(|b| b.map_authorization(f_transparent)),
+            |_| sapling_bundle.bundle.clone(),
+            |_| orchard_bundle.cloned(),
+            |_| None,
+        )
+    };
     let txid_parts = txdata.digest(TxIdDigester);
 
-    let sighash = signature_hash(&txdata, &SignableInput::Shielded, &txid_parts);
+    let sighash = signature_hash(&txdata, &SignableInput::Shielded, &txid_parts)
+        .map_err(|e| format!("Failed to compute the shielded signature digest: {}", e))?;
 
     Ok(*sighash.as_ref())
 }

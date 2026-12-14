@@ -4,7 +4,9 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 #include "coins.h"
+#include "core_io.h"
 #include "gtest/utils.h"
+#include "gtest/data/tx-orchard-pre-nu6.3.h"
 #include "script/standard.h"
 #include "uint256.h"
 #include "util/strencodings.h"
@@ -513,12 +515,11 @@ public:
             .GetChangeAddress();
         uint256 orchardAnchor;
         uint256 dataToBeSigned;
-        // Any bundle version works here (only the tree root matters); the historical
-        // insecure version keeps this off the heavyweight NU6.2/NU6.3 proving keys.
-        auto builder = orchard::Builder(
-            false, {orchard::OrchardValuePool::Orchard, orchard::ProtocolVersion::InsecureV1}, orchardAnchor);
-        builder.AddOutput(std::nullopt, to, 0, std::nullopt);
-        mutableTxV5.orchardBundle = builder.Build().value().ProveAndSign({}, dataToBeSigned).value();
+        // Common proves Orchard only with the NU6.3 circuit (zakura-core/common #553), so
+        // the Orchard nullifier comes from a stored NU5 Orchard spend.
+        CTransaction orchardSpend;
+        EXPECT_NO_THROW(DecodeHexTx(orchardSpend, txdataOrchardToOrchardNU5));
+        mutableTxV5.orchardBundle = orchardSpend.GetOrchardBundle();
         orchardNullifier = mutableTxV5.orchardBundle.GetNullifiers().at(0);
 
         auto ironwoodBuilder = orchard::Builder(
@@ -1056,6 +1057,7 @@ template<typename Tree> void anchorsTestImpl(ShieldedType type)
 
 TEST(CoinsTests, AnchorsTest)
 {
+    LoadProofParameters();
     {
     SCOPED_TRACE("Sprout");
     anchorsTestImpl<SproutMerkleTree>(SPROUT);

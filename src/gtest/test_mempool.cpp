@@ -275,34 +275,24 @@ TEST(Mempool, SproutNegativeVersionTxWhenOverwinterActive) {
 }
 
 
-TEST(Mempool, ExpiringSoonTxRejection) {
-    SelectParams(CBaseChainParams::REGTEST);
-    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::ALWAYS_ACTIVE);
-
-    CTxMemPool pool(::minRelayTxFee);
-    bool missingInputs;
+// Zakura's mempool admits and relays a transaction until it expires, so AcceptToMemoryPool
+// no longer refuses one that expires soon (nu8_mempool_tests/expiry_removes_without_expiring_soon).
+// The wallet still reports such a transaction as "expiringsoon".
+TEST(Mempool, ExpiringSoonIsWalletStatusOnly) {
     CMutableTransaction mtx = GetValidTransaction();
     mtx.vJoinSplit.resize(0); // no joinsplits
     mtx.fOverwintered = true;
     mtx.nVersion = OVERWINTER_TX_VERSION;
     mtx.nVersionGroupId = OVERWINTER_VERSION_GROUP_ID;
 
-    // The next block height is 0 since there is no active chain and current height is -1.
-    // Given an expiring soon threshold of 3 blocks, a tx is considered to be expiring soon
-    // if the tx expiry height is set to 0, 1 or 2.  However, at the consensus level,
-    // expiry height is ignored when set to 0, therefore we start testing from 1.
-    for (int i = 1; i < TX_EXPIRING_SOON_THRESHOLD; i++)
-    {
+    // With the next block at height 0 and a threshold of 3 blocks, expiry heights 1 and 2
+    // expire soon, and 3 does not. Expiry height 0 never expires.
+    for (int i = 1; i < TX_EXPIRING_SOON_THRESHOLD; i++) {
         mtx.nExpiryHeight = i;
-
-        CValidationState state1;
-        CTransaction tx1(mtx);
-
-        LOCK(cs_main);
-        EXPECT_FALSE(AcceptToMemoryPool(Params(), pool, state1, tx1, false, &missingInputs));
-        EXPECT_EQ(state1.GetRejectReason(), "tx-expiring-soon");
+        EXPECT_TRUE(IsExpiringSoonTx(CTransaction(mtx), 0)) << i;
     }
-
-    // Revert to default
-    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    mtx.nExpiryHeight = TX_EXPIRING_SOON_THRESHOLD;
+    EXPECT_FALSE(IsExpiringSoonTx(CTransaction(mtx), 0));
+    mtx.nExpiryHeight = 0;
+    EXPECT_FALSE(IsExpiringSoonTx(CTransaction(mtx), 0));
 }
