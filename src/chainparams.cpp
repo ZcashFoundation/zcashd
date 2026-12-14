@@ -115,8 +115,10 @@ static void ValidateUpgradeTable(const Consensus::Params& consensus, bool public
 
 class CMainParams : public CChainParams {
 public:
-    /** nu7ActivationHeight overrides the NU7 activation height (for tests). */
-    explicit CMainParams(std::optional<int> nu7ActivationHeight = std::nullopt) {
+    /** Activation height overrides are for tests only. */
+    explicit CMainParams(
+        std::optional<int> nu7ActivationHeight = std::nullopt,
+        std::optional<int> nu8ActivationHeight = std::nullopt) {
         keyConstants.strNetworkID = "main";
         strCurrencyUnits = "ZEC";
         keyConstants.bip44CoinType = 133; // As registered in https://github.com/satoshilabs/slips/blob/master/slip-0044.md
@@ -185,17 +187,14 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nProtocolVersion = 170190;
         consensus.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight =
             nu7ActivationHeight.value_or(3543405);
-        // ZIP 280 assigns NU8 protocol version 170210 on Mainnet. Mainnet has no NU8
-        // height, so the version is inert. Zakura advertises 170200 until Mainnet gets a
-        // height (crates/zakura-network/src/constants.rs:449-464).
+        // ZIP 280 sets the Mainnet NU8 height and minimum peer version.
         consensus.vUpgrades[Consensus::UPGRADE_NU8].nProtocolVersion = 170210;
-        consensus.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight =
-            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+        consensus.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight = nu8ActivationHeight.value_or(3685000);
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nProtocolVersion = 0x7FFFFFFF;
         consensus.vUpgrades[Consensus::UPGRADE_ZFUTURE].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         // A test height need not be a multiple of 3, as on Zakura's configured testnets.
-        ValidateUpgradeTable(consensus, !nu7ActivationHeight.has_value());
+        ValidateUpgradeTable(consensus, !nu7ActivationHeight.has_value() && !nu8ActivationHeight.has_value());
 
         // ZIP 237 INITIAL_NSM_VALUE_BALANCE: ScheduledIssuance(H) - IssuedSupply(H) for any
         // H from the last pre-NU6 height to NU7ActivationHeight - 1, measured at 2,726,399.
@@ -340,8 +339,7 @@ public:
                     fpf_addresses_h3[i] = "t1MkHnkxVjNpNbCrSs3AJ8J7ZSp6NTYiUcG";
                 }
             }
-            // ZIP 1018 moves the grants share to the FDLDF lockbox from NU8. Mainnet has no
-            // NU8 height, so this adds FS_FPF_ZCG_H3 unchanged.
+            // ZIP 1018 redirects the grants share to the FDLDF lockbox at NU8.
             consensus.AddZIP1018GrantsStreams(
                 keyConstants,
                 nu6_1Activation,
@@ -1199,7 +1197,7 @@ static const CChainParams* pCurrentParams = nullptr;
 std::unique_ptr<CChainParams> CreateChainParamsWithNU7ForTesting(const std::string& chain, int nu7ActivationHeight)
 {
     if (chain == CBaseChainParams::MAIN) {
-        return std::make_unique<CMainParams>(nu7ActivationHeight);
+        return std::make_unique<CMainParams>(nu7ActivationHeight, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     } else if (chain == CBaseChainParams::TESTNET) {
         return std::make_unique<CTestNetParams>(nu7ActivationHeight);
     }

@@ -29,9 +29,9 @@ import tomllib
 import urllib.error
 import urllib.request
 
-# Zakura v1.9.3 (2026-12-11), which uses the crates.io Common 7.0.0-alpha.8 release.
-ZAKURA_COMMIT = "99d73e90c2566bc3f414b837f81979f76605966b"
-ZAKURA_LOCK_SHA256 = "23ab129181a40db628aa2c131dc96d4f3804841430a02c4faccd21ac676a8bda"
+# Zakura's Mainnet NU8 activation (zakura-core/zakura#3008) uses Common 7.0.0-rc.1.
+ZAKURA_COMMIT = "c2d556542cf7c3a55189a9ed14596cb61f28b484"
+ZAKURA_LOCK_SHA256 = "375135efd0c9549715f513c7bc135a6c832a5f7999a5dbe4e66ea3b14ab85b2b"
 ZAKURA_LOCK_URL = "https://raw.githubusercontent.com/zakura-core/zakura/{}/Cargo.lock"
 
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"

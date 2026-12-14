@@ -793,14 +793,14 @@ version = "3.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zakura-address]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-bellman]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-bento]]
 version = "0.1.0"
@@ -818,89 +818,89 @@ criteria = "safe-to-deploy"
 notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-bls12-381]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-equihash]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-halo2-gadgets]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-halo2-poseidon]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-halo2-proofs]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-jubjub]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-note-encryption]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-orchard]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-orchard-legacy]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-pairing]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-pasta-curves]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-primitives]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-proofs]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-protocol]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-reddsa]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-redjubjub]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-sapling-crypto]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-sensei]]
 version = "0.2.0-rc.1"
@@ -923,14 +923,14 @@ criteria = "safe-to-deploy"
 notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-sinsemilla]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-transparent]]
-version = "7.0.0-alpha.8"
+version = "7.0.0-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zakura-udon]]
 version = "0.4.0-rc.1"
@@ -938,9 +938,9 @@ criteria = "safe-to-deploy"
 notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
 
 [[exemptions.zakura-zcash-script]]
-version = "0.0.4-alpha.8"
+version = "0.0.4-rc.1"
 criteria = "safe-to-deploy"
-notes = "Common 7.0.0-alpha.8 from crates.io, the release Zakura v1.9.3 links; retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."
 
 [[exemptions.zcash_history]]
 version = "0.5.0"
@@ -963,6 +963,6 @@ version = "1.5.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.zpq-blake2-160]]
-version = "0.4.0-rc.2"
+version = "0.4.0-rc.3"
 criteria = "safe-to-deploy"
-notes = "Introduced by the move to the Common rev Zakura pins (38ce631413); retain this exact-version exemption pending dedicated review."
+notes = "Matches the Mainnet NU8 consensus dependencies in Zakura PR #3008. Dedicated review is pending."

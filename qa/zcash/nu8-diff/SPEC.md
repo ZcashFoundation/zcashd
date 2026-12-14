@@ -31,7 +31,8 @@ only what the table names.
 | `regtest-R`    | Regtest, every upgrade through NU7 at 1, NU8 at `A`                                       | 300       |
 | `regtest-S`    | Regtest, every upgrade through NU6.3 at 1, NU7 at 2, NU8 at `A`; one funding stream, Deferred (lockbox 0) with numerator 12 over heights `1..100`; NSM reissuance from height 3 through the implementation's test override (case-103) | 50 |
 
-No scenario has a Mainnet NU8 height. Neither node has one, and none may be added.
+The pinned Zakura dump covers Testnet and Regtest. The Mainnet activation and funding
+stream boundaries are covered separately in the upgrade and lockbox tests.
 
 `regtest-S` needs a test override because Regtest finds no reissuance crossing
 (case-101 (c)). Zakura sets `RegtestParameters::test_nsm_reissuance_height`, behind its

@@ -1829,8 +1829,7 @@ Bytes Ascii(const std::string& s)
 // case-64, case-72 (tab:kat, tab:construction): Common's published Bonsai test key signs
 // D under `ZcashT` with deterministic bytes whose SHA-256 is pinned (refresh.md section 1,
 // R-4). The signature verifies under `ZcashT` only: not under (a) each old per-network
-// context, (b) the empty context, or (c) the context moved into the message. Common #868
-// (draft) or a Bonsai version other than 0.4.0-rc.2 would change the bytes.
+// context, (b) the empty context, or (c) the context moved into the message.
 TEST_F(NU8Vectors, BonsaiKnownAnswer) {
     const Bytes pk = ToBytes(v7_test::kat_public_key());
     EXPECT_EQ(HexStr(pk),
@@ -1870,28 +1869,15 @@ TEST_F(NU8Vectors, BonsaiKnownAnswer) {
 // ---------------------------------------------------------------------------------------
 // Sidecar link tables.
 
-// case-138 (tab:protocol-floor): zcashd-compat's NU8 protocol version is its floor for
-// Zakura once NU8 activates. Zakura advertises 170200 on every network
-// (zakura-network/src/constants.rs:450-465), so the floor must not exceed 170200 on a
-// network where NU8 has an activation height. Mainnet's floor is 170210 (ZIP 280), and
-// Mainnet has no NU8 height; Zakura must reach 170210 before one exists.
+// Both peers must meet the NU8 minimum version on each network.
 TEST(NU8VectorsLink, ProtocolFloorTable) {
-    constexpr int ZAKURA_ADVERTISED = 170200;
-    // Mainnet: floor 170210 and no NU8 height. Zakura must advertise 170210 first.
-    SelectParams(CBaseChainParams::MAIN);
-    const auto& mainnet = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_NU8];
-    EXPECT_EQ(mainnet.nProtocolVersion, 170210);
-    EXPECT_EQ(mainnet.nActivationHeight, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
-    // Testnet (NU8 at 4,726,000) and Regtest (NU8 at -nuparams): Zakura meets the floor,
-    // and so does zcashd-compat.
-    for (const auto& network : {CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
-        SelectParams(network);
-        const auto& nu8 = Params().GetConsensus().vUpgrades[Consensus::UPGRADE_NU8];
-        EXPECT_EQ(nu8.nProtocolVersion, 170200) << network;
+    constexpr int ZAKURA_ADVERTISED = 170210;
+    for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        const auto& nu8 = Params(network).GetConsensus().vUpgrades[Consensus::UPGRADE_NU8];
+        EXPECT_EQ(nu8.nProtocolVersion, network == CBaseChainParams::MAIN ? 170210 : 170200) << network;
         EXPECT_LE(nu8.nProtocolVersion, ZAKURA_ADVERTISED) << network;
         EXPECT_GE(PROTOCOL_VERSION, nu8.nProtocolVersion) << network;
     }
-    SelectParams(CBaseChainParams::MAIN);
 }
 
 // case-139 (tab:service-bits): zcashd-compat advertises NODE_NETWORK, and NODE_BLOOM when

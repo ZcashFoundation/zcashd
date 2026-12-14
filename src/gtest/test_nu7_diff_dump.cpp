@@ -428,8 +428,8 @@ TEST(NU7Diff, DISABLED_Dump) {
     }
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_NU7, 300);
 
-    // Zakura's committed dump predates Testnet NU8, so the Testnet scenarios leave NU8
-    // unscheduled. The NU8 dump (qa/zcash/nu8-diff) compares the real Testnet with NU8.
+    // Zakura's committed NU7 dump predates NU8 on both public networks.
+    const auto mainnetReal = CreateChainParamsWithNU7ForTesting(CBaseChainParams::MAIN, 3543405);
     constexpr int noNU8 = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
     const auto testnetA1 = CreateTestnetParamsWithNU8ForTesting(noNU8, 4200000);
     const auto testnetA2 = CreateTestnetParamsWithNU8ForTesting(noNU8, 4187001);
@@ -438,7 +438,7 @@ TEST(NU7Diff, DISABLED_Dump) {
         {"testnet-A1", *testnetA1, 4200000, 4198000, 16200000, true, true},
         {"testnet-A2", *testnetA2, 4187001, 4185001, 16187001, true, false},
         {"testnet-real", *testnetReal, 4465026, 4463026, 16465026, true, true},
-        {"mainnet-real", Params(CBaseChainParams::MAIN), 3543405, 3541405, 15543405, false, true},
+        {"mainnet-real", *mainnetReal, 3543405, 3541405, 15543405, false, true},
         {"regtest-R", Params(CBaseChainParams::REGTEST), 300, 1, 2000000, false, true},
     };
     const char* only = std::getenv("NU7_DIFF_ONLY");

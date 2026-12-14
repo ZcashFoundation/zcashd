@@ -10,10 +10,8 @@
  * network protocol versioning
  */
 
-// NU8 (ZIP 280): advertise the Testnet NU8 protocol version, as Zakura does on every
-// network (crates/zakura-network/src/constants.rs:449-464). The release that sets a Mainnet
-// NU8 height moves to 170210.
-static const int PROTOCOL_VERSION = 170200;
+// Advertise ZIP 280's Mainnet NU8 version, which also meets the Testnet minimum.
+static const int PROTOCOL_VERSION = 170210;
 
 //! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;

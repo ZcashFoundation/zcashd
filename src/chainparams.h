@@ -200,16 +200,15 @@ void SelectParams(const std::string& chain);
  * Builds a separate copy of the Mainnet or Testnet parameters with the NU7 activation
  * height set to nu7ActivationHeight, deriving every NU7-dependent value (such as the
  * ZIP 214 Revision 3 funding stream end heights and the ZIP 2008 address list) exactly
- * as the real parameters do. Unlike a real height, it need not be a multiple of 3. For
- * tests only; the global params are not affected.
+ * as the real parameters do. Mainnet omits NU8 to reproduce the historical NU7 schedule.
+ * The test height need not be a multiple of 3. The global params are not affected.
  */
 std::unique_ptr<CChainParams> CreateChainParamsWithNU7ForTesting(const std::string& chain, int nu7ActivationHeight);
 
 /**
  * Builds a separate copy of the Testnet parameters with NU8 at nu8ActivationHeight (and NU7
  * at nu7ActivationHeight if given), deriving the ZIP 1018 funding streams as the real
- * parameters do. There is no Mainnet counterpart: Mainnet has no NU8 height. For tests
- * only; the global params are not affected.
+ * parameters do. For tests only. The global params are not affected.
  */
 std::unique_ptr<CChainParams> CreateTestnetParamsWithNU8ForTesting(
     int nu8ActivationHeight, std::optional<int> nu7ActivationHeight = std::nullopt);

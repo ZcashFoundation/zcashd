@@ -371,14 +371,13 @@ jobs:
         run: |
           python3 qa/rpc-tests/nu8_nuparams.py \
             --zcashd ./src/zcashd --workdir "$RUNNER_TEMP/nu8-nuparams"
-      # The PQ send scripts pair with zakurad v1.9.3, the first Zakura release whose v7
-      # authorizing data digests match Common 7.0.0-alpha.8.
+      # Use the same Mainnet NU8 revision as qa/zcash/nu8-pins/check.py.
       - name: Restore zakurad with NU8
         id: zakurad-nu8
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/zakura-nu8/bin
-          key: zakurad-99d73e90c2566bc3f414b837f81979f76605966b-ubuntu-24.04
+          key: zakurad-c2d556542cf7c3a55189a9ed14596cb61f28b484-ubuntu-24.04
       - name: Build zakurad with NU8
         if: steps.zakurad-nu8.outputs.cache-hit != 'true'
         timeout-minutes: 90
@@ -391,7 +390,7 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal
           git init -q zakura-src
           git -C zakura-src fetch -q --depth 1 https://github.com/zakura-core/zakura.git \
-            99d73e90c2566bc3f414b837f81979f76605966b
+            c2d556542cf7c3a55189a9ed14596cb61f28b484
           git -C zakura-src checkout -q FETCH_HEAD
           cargo build --release --locked --manifest-path zakura-src/Cargo.toml -p zakura --bin zakurad
           mkdir -p zakura-nu8/bin

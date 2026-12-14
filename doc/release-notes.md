@@ -51,20 +51,16 @@ The sidecar now fetches headers through its peer's tip after block announcements
 arrive while a header request is pending. Out-of-order announcements could
 previously leave it one or more blocks behind until another block was announced.
 
-NU8 consensus support on Testnet
---------------------------------
+NU8 consensus support on Mainnet and Testnet
+--------------------------------------------
 
-This release adds consensus support for the NU8 network upgrade (the ZIP 280
-set, consensus branch ID `0x42e13092`). NU8 activates on Testnet at height
-4,726,000, the height in Zakura (zakura-core/zakura #2956) and in Zakura's
-Common (zakura-core/common #853). Earlier sidecars cannot follow Testnet past
-that height: at 4,726,000 Zakura disconnects a sidecar that does not support
-NU8, and that sidecar stalls. Upgrade before Testnet reaches 4,726,000, and run
-this release behind a Zakura version that activates NU8 on Testnet. Mainnet has
-no NU8 height.
+[ZIP 280](https://zips.z.cash/zip-0280) schedules NU8 (consensus branch ID
+`0x42e13092`) at Mainnet block 3,685,000 and Testnet block 4,726,000.
+Upgrade both the sidecar and its Zakura peer before Mainnet activation.
+Zakura disconnects older sidecars at activation, leaving them unable to sync.
 
-The protocol version is now 170200, the NU8 Testnet version that ZIP 280
-assigns and that Zakura advertises.
+The sidecar advertises protocol version 170210, which meets the NU8 minimum
+on Mainnet (170210) and Testnet (170200).
 
 From NU8:
 
@@ -80,14 +76,13 @@ From NU8:
 - **No new Sapling value (ZIP 219).** No transaction may move value into the
   Sapling pool, and a coinbase may not create Sapling outputs. Sapling funds
   can still be spent out of the pool.
-- **Dev fund lockbox (ZIP 1018).** From NU8 the grants funding stream pays the
-  FDLDF lockbox instead of its addresses.
+- **Dev fund lockbox (ZIP 1018).** On Mainnet the 8% grants share goes to the
+  Future Dev and Legal Defense Fund Lockbox from block 3,685,000 through
+  6,132,389. On Testnet the grants stream ended before NU8.
 
-Deployment conditions: ZIP 273 makes NU8 deployment depend on an independent
-security review of the Bonsai signature scheme, and ZIP 274 makes it depend on
-the outcome of an external audit. Neither had published a result when this
-release was prepared. NU8 activates on Testnet without them; a Mainnet NU8
-height waits for both.
+ZIP 273 and ZIP 274 make deployment of Bonsai depend on independent review
+and the outcome of an external audit. The activation height alone does not
+establish that these conditions have been met.
 
 Wallet changes from NU8:
 

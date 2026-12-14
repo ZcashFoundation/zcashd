@@ -5,8 +5,7 @@
 //! secret stays inside this module: C++ receives only the public key, the single-key body
 //! and its commitment.
 //!
-//! This module does not use `zakura-pq-keys`, which pins Bonsai `0.4.0-rc.1`. Zakura's
-//! Common pins `0.4.0-rc.2`, and one seed gives a different public key under each.
+//! Use the same Bonsai version as Common so key derivation matches consensus.
 
 use transparent::pq::{
     bonsai::{KeyMode, SigningKey, PUBLIC_KEY_BYTES, SEED_BYTES},

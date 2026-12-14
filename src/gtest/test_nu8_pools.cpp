@@ -249,12 +249,10 @@ TEST(NU8Lockbox, FdldfRedirectAtEveryChangeHeight) {
     EXPECT_EQ(GetV7CoinbaseIssuance(params, nu8 - 1, subsidy, 0).lockboxDeposits,
               (std::vector<std::pair<uint32_t, CAmount>>{{0, 12000000}}));
 
-    // With A >= E (default Testnet's NU8 height 4,726,000 after E = 4,497,948), Mainnet
-    // (no NU8 height), and default Testnet, no stream pays the FDLDF lockbox.
+    // Testnet activates NU8 after the grants stream ends, so the lockbox never pays.
     const auto late = CreateTestnetParamsWithNU8ForTesting(4726000);
     EXPECT_EQ(late->GetConsensus().HeightForHalving(3).value(), 4497948);
-    for (const auto* p : {&late->GetConsensus(), &Params(CBaseChainParams::TESTNET).GetConsensus(),
-                          &Params(CBaseChainParams::MAIN).GetConsensus()}) {
+    for (const auto* p : {&late->GetConsensus(), &Params(CBaseChainParams::TESTNET).GetConsensus()}) {
         EXPECT_FALSE(p->vFundingStreams[Consensus::FS_FDLDF_H3].has_value());
         ASSERT_TRUE(p->vFundingStreams[Consensus::FS_FPF_ZCG_H3].has_value());
         EXPECT_EQ(p->vFundingStreams[Consensus::FS_FPF_ZCG_H3]->GetEndHeight(), p->HeightForHalving(3).value());
@@ -264,6 +262,27 @@ TEST(NU8Lockbox, FdldfRedirectAtEveryChangeHeight) {
     EXPECT_EQ(std::string(Consensus::FundingStreamInfo[Consensus::FS_FDLDF_H3].recipient),
               "Future Dev and Legal Defense Fund Lockbox");
     EXPECT_EQ(Consensus::FundingStreamInfo[Consensus::FS_FDLDF_H3].valueNumerator, 8u);
+}
+
+TEST(NU8Lockbox, MainnetGrantsRedirectAtActivation) {
+    const auto& params = Params(CBaseChainParams::MAIN).GetConsensus();
+    constexpr int nu8 = 3685000;
+    constexpr int end = 6132390;
+    const auto& fdldf = params.vFundingStreams[Consensus::FS_FDLDF_H3];
+    ASSERT_TRUE(fdldf.has_value());
+    EXPECT_EQ(fdldf->GetStartHeight(), nu8);
+    EXPECT_EQ(fdldf->GetEndHeight(), end);
+
+    using M = std::map<std::string, CAmount>;
+    EXPECT_EQ(Streams(params, nu8 - 1, params.GetBlockSubsidy(nu8 - 1)),
+              (M{{"Address", 4166666}, {"Deferred", 6249999}}));
+    for (int height : {nu8, nu8 + 1, end - 1}) {
+        const auto subsidy = params.GetBlockSubsidy(height);
+        EXPECT_EQ(Streams(params, height, subsidy), (M{{"Fdldf", 4166666}, {"Deferred", 6249999}})) << height;
+        EXPECT_EQ(GetV7CoinbaseIssuance(params, height, subsidy, 0).lockboxDeposits,
+                  (std::vector<std::pair<uint32_t, CAmount>>{{0, 6249999}, {1, 4166666}})) << height;
+    }
+    EXPECT_EQ(Streams(params, end, params.GetBlockSubsidy(end)), M{});
 }
 
 // A Regtest -fundingstream recipient may name either lockbox.

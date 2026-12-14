@@ -78,25 +78,17 @@ TEST(NU8Upgrades, NetworkConstants) {
     EXPECT_EQ(BranchId(Consensus::UPGRADE_NU8), NU8_BRANCH_ID);
     EXPECT_EQ(NetworkUpgradeInfo[Consensus::UPGRADE_NU8].strName, "NU8");
 
-    // nu8-5, nu8-6, nu8-305, nu8-306 (case-138): ZIP 280 versions. Zakura advertises
-    // 170200 on every network, so the Testnet and Regtest floor must not exceed it.
-    // nu8-8, nu8-323: Mainnet and Regtest schedule no NU8 height; Testnet does
-    // (TestnetActivatesAt4726000).
-    constexpr int zakuraAdvertises = 170200;
+    // ZIP 280 sets distinct peer minimums for Mainnet and Testnet.
+    EXPECT_EQ(PROTOCOL_VERSION, 170210);
     for (const auto& [network, protocolVersion, height] : std::vector<std::tuple<std::string, int, int>>{
-             {CBaseChainParams::MAIN, 170210, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT},
+             {CBaseChainParams::MAIN, 170210, 3685000},
              {CBaseChainParams::TESTNET, 170200, 4726000},
              {CBaseChainParams::REGTEST, 170200, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT}}) {
         const auto& nu8 = Params(network).GetConsensus().vUpgrades[Consensus::UPGRADE_NU8];
         EXPECT_EQ(nu8.nProtocolVersion, protocolVersion) << network;
         EXPECT_EQ(nu8.nActivationHeight, height) << network;
-        if (network != CBaseChainParams::MAIN) {
-            EXPECT_LE(nu8.nProtocolVersion, zakuraAdvertises) << network;
-            EXPECT_GE(PROTOCOL_VERSION, nu8.nProtocolVersion) << network;
-        }
+        EXPECT_GE(PROTOCOL_VERSION, nu8.nProtocolVersion) << network;
     }
-    // nu8-7: zcashd-compat advertises what Zakura advertises.
-    EXPECT_EQ(PROTOCOL_VERSION, zakuraAdvertises);
 
     // nu8-300: NU7 activates on Mainnet at 3,543,405. nu8-344: Regtest port 18344.
     EXPECT_EQ(Params(CBaseChainParams::MAIN).GetConsensus().vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight, 3543405);
@@ -118,40 +110,28 @@ TEST(NU8Upgrades, NetworkConstants) {
     RegtestDeactivateNU8();
 }
 
-// case-144 (nu8-4, nu8-250, nu8-313; D-1): NU8 activates on Testnet at 4,726,000, the
-// height in Zakura (zakura-chain parameters/constants.rs, zakura #2956) and in Common's
-// Testnet table (common #853). C++ and Rust agree on the branch at H - 1, H and H + 1, and
-// NU8 keeps NU7's spacing, averaging window and minimum-difficulty gap. Mainnet has no NU8
-// height.
-TEST(NU8Upgrades, TestnetActivatesAt4726000) {
-    constexpr int testnetNU8 = 4726000;
-    const auto& testnet = Params(CBaseChainParams::TESTNET);
-    const auto& params = testnet.GetConsensus();
-    EXPECT_EQ(params.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight, testnetNU8);
-    EXPECT_EQ(params.vUpgrades[Consensus::UPGRADE_NU8].nProtocolVersion, 170200);
-    EXPECT_EQ(params.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight, 4465026);
-
-    const auto rustNetwork = testnet.RustNetwork();
-    for (const auto& [height, upgrade] : std::vector<std::tuple<int, Consensus::UpgradeIndex>>{
-             {testnetNU8 - 1, Consensus::UPGRADE_NU7},
-             {testnetNU8, Consensus::UPGRADE_NU8},
-             {testnetNU8 + 1, Consensus::UPGRADE_NU8}}) {
-        EXPECT_EQ(CurrentEpoch(height, params), upgrade) << height;
-        EXPECT_EQ(CurrentEpochBranchId(height, params), BranchId(upgrade)) << height;
-        EXPECT_EQ(consensus::branch_id(*rustNetwork, height), BranchId(upgrade)) << height;
-        EXPECT_EQ(params.PoWTargetSpacing(height), 25) << height;
-        EXPECT_EQ(params.PoWAveragingWindow(height), 102) << height;
-        EXPECT_EQ(params.MinDifficultyGap(height), 450) << height;
+// Both sides of the wallet bridge must switch branches at the same block.
+TEST(NU8Upgrades, PublicNetworkActivation) {
+    for (const auto& [network, nu7, nu8] : std::vector<std::tuple<std::string, int, int>>{
+             {CBaseChainParams::MAIN, 3543405, 3685000},
+             {CBaseChainParams::TESTNET, 4465026, 4726000}}) {
+        SCOPED_TRACE(network);
+        const auto& chain = Params(network);
+        const auto& params = chain.GetConsensus();
+        EXPECT_EQ(params.vUpgrades[Consensus::UPGRADE_NU7].nActivationHeight, nu7);
+        const auto rustNetwork = chain.RustNetwork();
+        for (int height : {nu8 - 1, nu8, nu8 + 1}) {
+            SCOPED_TRACE(height);
+            const auto upgrade = height < nu8 ? Consensus::UPGRADE_NU7 : Consensus::UPGRADE_NU8;
+            EXPECT_EQ(CurrentEpoch(height, params), upgrade);
+            EXPECT_EQ(CurrentEpochBranchId(height, params), BranchId(upgrade));
+            EXPECT_EQ(consensus::branch_id(*rustNetwork, height), BranchId(upgrade));
+            EXPECT_EQ(params.NetworkUpgradeActive(height, Consensus::UPGRADE_NU8), height >= nu8);
+            EXPECT_EQ(params.PoWTargetSpacing(height), 25);
+            EXPECT_EQ(params.PoWAveragingWindow(height), 102);
+            EXPECT_EQ(params.MinDifficultyGap(height), 450);
+        }
     }
-    EXPECT_EQ(CurrentEpochBranchId(testnetNU8, params), NU8_BRANCH_ID);
-    EXPECT_FALSE(params.NetworkUpgradeActive(testnetNU8 - 1, Consensus::UPGRADE_NU8));
-    EXPECT_TRUE(params.NetworkUpgradeActive(testnetNU8, Consensus::UPGRADE_NU8));
-
-    // Never an NU8 Mainnet height (rules.md).
-    const auto& mainnet = Params(CBaseChainParams::MAIN).GetConsensus();
-    EXPECT_EQ(mainnet.vUpgrades[Consensus::UPGRADE_NU8].nActivationHeight,
-              Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
-    EXPECT_EQ(CurrentEpochBranchId(testnetNU8, mainnet), BranchId(Consensus::UPGRADE_NU7));
 }
 
 // case-3, nu8-10, nu8-128: from NU8, a v5 or v6 transaction must commit to the NU8 branch.
