@@ -106,3 +106,58 @@ Each ```TestInstance``` consists of:
 * For examples of tests written in this framework, see
   ```invalidblockrequest.py``` and ```p2p-fullblocktest.py```.
 
+
+### NU8 mining pool simulation
+
+Run [nu8_pool.py](nu8_pool.py) from the repository root with Python 3,
+a NU8 build of zcashd-compat and Zakura v1.9.3. The script starts two
+zcashd wallets and one local Zakura regtest node. It creates fresh data
+directories under Python's temporary directory and removes them on exit.
+The default run uses two recipients per batch. CI does not run this script.
+
+```sh
+python3 qa/rpc-tests/nu8_pool.py --zcashd ./src/zcashd --zakurad "$(command -v zakurad)"
+```
+
+The pool shields a legacy reward into Sapling at height 119. At NU8
+(height 120), the wallet refuses another Sapling deposit and shields
+legacy rewards into Ironwood. The script replaces the miner output in
+Zakura's empty block template at height 121 with a Bonsai output.
+It checks the reward at 99 and 100 confirmations before shielding it.
+
+The pool pays legacy, mixed and PQ-only batches from Ironwood. The worker
+wallet checks each recipient, outpoint and amount. The script computes
+fees from the Ironwood debit and transparent outputs. It also spends
+Sapling funds after activation.
+
+For both a payout and a signed worker spend, the script restarts the
+sender once while a transaction awaits mining and once after Zakura
+mines a different transaction. It checks wallet history and the Zakura
+mempool before continuing without resubmission. The worker then merges
+PQ coins. The report shows how many inputs the wallet selected.
+
+To exercise larger batches, high-volume keys and paced payouts, run
+
+```sh
+python3 qa/rpc-tests/nu8_pool.py --zcashd ./src/zcashd --zakurad "$(command -v zakurad)" \
+    --mode high-volume --batches 1 100 1000 10 --inputs 40 \
+    --jobs 30 --rate 0.291 > pool.jsonl
+```
+
+The batch and input ranges cover the simulation matrix of 1–1000
+recipients and 2–40 available coins. Each extra coin requires another
+confirmed payout. The script creates one PQ account per recipient in
+the largest batch.
+
+`--jobs` schedules extra payouts at the last batch size. The script
+rotates through legacy, mixed and PQ-only batches. The default rate of
+0.291 payouts per second gives a synthetic interval of about 3.4 seconds.
+The script submits one payout at a time and mines one block per payout.
+Compare planned, submitted and completed times in seconds from the start
+of this phase to see when work falls behind. Local relay, mining and
+wallet checks all contribute to these times.
+
+Standard output contains one JSON object per line. Join transaction
+records by `txid` for sizes in bytes and fees in zatoshis. Require exit
+status zero and a final `passed` event. The script stops on an RPC error
+or a failed check.
