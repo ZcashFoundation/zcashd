@@ -32,6 +32,9 @@ void InitLogging();
 void InitParameterInteraction();
 //! Sidecar P2P hard-lock: require exactly one pinned peer and no listener.
 bool ValidateZcashdSidecarPeerLock(std::string* error);
+//! Validate network-level fork options (-testnetmagic, -allowunshieldedcoinbase,
+//! -nuparams) for the selected network, applying Testnet fork options on testnet.
+bool ValidateNetworkForkOptions(std::string* error);
 bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler);
 
 /** The help message mode determines what help message to show */

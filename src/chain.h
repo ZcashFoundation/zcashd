@@ -26,6 +26,7 @@ static const int NU5_DATA_VERSION = 4050000;
 static const int TRANSPARENT_VALUE_VERSION = 5040026;
 static const int NU6_DATA_VERSION = 5100025;
 static const int IRONWOOD_DATA_VERSION = 6200051;
+static const int FDLDF_DATA_VERSION = 6200052;
 
 /**
  * Maximum amount of time that a block timestamp is allowed to be ahead of the
@@ -344,6 +345,16 @@ public:
     //! is zero.
     std::optional<CAmount> nChainLockboxValue;
 
+    //! Change in value held by the FDLDF lockbox (ZIP 1018, lockbox ID 1) over this block.
+    //!
+    //! Not a std::optional because this is added before NU8 activation, so we can rely on
+    //! the invariant that every block before this was added had nFdldfValue = 0.
+    CAmount nFdldfValue;
+
+    //! (memory only) Total value held by the FDLDF lockbox up to and including this
+    //! block. Will be std::nullopt if and only if nChainTx is zero.
+    std::optional<CAmount> nChainFdldfValue;
+
     //! Root of the Sapling commitment tree as of the end of this block.
     //!
     //! - For blocks prior to (not including) the Heartwood activation block, this is
@@ -426,6 +437,8 @@ public:
         nChainTransparentValue = std::nullopt;
         nLockboxValue = 0;
         nChainLockboxValue = std::nullopt;
+        nFdldfValue = 0;
+        nChainFdldfValue = std::nullopt;
 
         nSproutValue = std::nullopt;
         nChainSproutValue = std::nullopt;
@@ -495,6 +508,8 @@ public:
         nChainIronwoodValue = std::nullopt;
         nLockboxValue = 0;
         nChainLockboxValue = std::nullopt;
+        nFdldfValue = 0;
+        nChainFdldfValue = std::nullopt;
         hashSproutAnchor = uint256();
         hashFinalSproutRoot = uint256();
         hashFinalSaplingRoot = uint256();
@@ -648,8 +663,8 @@ public:
     template <typename Stream, typename Operation>
     inline void SerializationOp(Stream& s, Operation ser_action) {
         int nVersion = s.GetVersion();
-        if (!ser_action.ForRead() && nVersion < IRONWOOD_DATA_VERSION) {
-            nVersion = IRONWOOD_DATA_VERSION;
+        if (!ser_action.ForRead() && nVersion < FDLDF_DATA_VERSION) {
+            nVersion = FDLDF_DATA_VERSION;
         }
         if (!(s.GetType() & SER_GETHASH))
             READWRITE(VARINT(nVersion));
@@ -740,6 +755,13 @@ public:
         if ((s.GetType() & SER_DISK) && (nVersion >= IRONWOOD_DATA_VERSION)) {
             READWRITE(hashFinalIronwoodRoot);
             READWRITE(nIronwoodValue);
+        }
+
+        // Only read/write FDLDF lockbox data if the client version used to create this
+        // index was storing it. For block indices written before the client was
+        // FDLDF-aware, this is always zero (ZIP 1018 starts at NU8).
+        if ((s.GetType() & SER_DISK) && (nVersion >= FDLDF_DATA_VERSION)) {
+            READWRITE(nFdldfValue);
         }
 
         // If you have just added new serialized fields above, remember to add

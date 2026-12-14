@@ -302,6 +302,9 @@ public:
 
     OrchardFullViewingKey ToFullViewingKey() const;
 
+    /** The 32-byte encoding of the key, for the v7 builder, which signs in Rust. */
+    std::array<uint8_t, 32> ToBytes() const;
+
     OrchardSpendingKey& operator=(OrchardSpendingKey&& key)
     {
         if (this != &key) {

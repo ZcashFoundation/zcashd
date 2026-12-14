@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::{
     convert::TryInto,
-    sync::{Once, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{Once, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use rand_core::{OsRng, RngCore};
@@ -47,6 +47,8 @@ impl BundleValidityCache {
         // - 32 byte nonce
         // - 64 bytes of bundle commitments
         // - 32 byte sighash
+        // A v7 bundle adds 32 bytes for each signature digest after the first
+        // (`compute_entry`).
         let mut hasher = blake2b_simd::Params::new()
             .hash_length(32)
             .personal(personalization)
@@ -67,17 +69,29 @@ impl BundleValidityCache {
         }
     }
 
+    /// Computes the cache entry of a bundle from its commitments and `sighashes`, the
+    /// digests that its signatures sign.
+    ///
+    /// A v5 or v6 bundle passes the one sighash that all its signatures share. A v7 bundle
+    /// passes the digest of each spend authorization signature in order, then the digest of
+    /// its binding signature (ZIP 248). Those digests commit to the coins that the
+    /// transaction spends, legacy and PQ, which the bundle commitments do not, so an entry
+    /// for one set of spent coins never matches a check under another. The commitments fix
+    /// the number of spends or actions, so the list needs no length.
     pub(crate) fn compute_entry(
         &self,
         bundle_commitment: &[u8; 32],
         bundle_authorizing_commitment: &[u8; 32],
-        sighash: &[u8; 32],
+        sighashes: &[[u8; 32]],
     ) -> CacheEntry {
-        self.hasher
-            .clone()
+        let mut hasher = self.hasher.clone();
+        hasher
             .update(bundle_commitment)
-            .update(bundle_authorizing_commitment)
-            .update(sighash)
+            .update(bundle_authorizing_commitment);
+        for sighash in sighashes {
+            hasher.update(sighash);
+        }
+        hasher
             .finalize()
             .as_bytes()
             .try_into()
@@ -125,6 +139,9 @@ impl BundleValidityCache {
     }
 }
 
+// The batch validators read and write these caches inside the bridge panic guard
+// (`ffi_guard`). A caught panic can poison a lock, so the accessors recover the guard: a
+// cache holds only entries for bundles that already validated, so it stays correct.
 static BUNDLE_CACHES_LOADED: Once = Once::new();
 static mut SAPLING_BUNDLE_VALIDITY_CACHE: Option<RwLock<BundleValidityCache>> = None;
 static mut ORCHARD_BUNDLE_VALIDITY_CACHE: Option<RwLock<BundleValidityCache>> = None;
@@ -149,7 +166,7 @@ pub(crate) fn sapling_bundle_validity_cache() -> RwLockReadGuard<'static, Bundle
     unsafe { SAPLING_BUNDLE_VALIDITY_CACHE.as_ref() }
         .expect("bundlecache::init() should have been called")
         .read()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 #[allow(static_mut_refs)]
@@ -158,7 +175,7 @@ pub(crate) fn sapling_bundle_validity_cache_mut() -> RwLockWriteGuard<'static, B
     unsafe { SAPLING_BUNDLE_VALIDITY_CACHE.as_mut() }
         .expect("bundlecache::init() should have been called")
         .write()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 #[allow(static_mut_refs)]
@@ -166,7 +183,7 @@ pub(crate) fn orchard_bundle_validity_cache() -> RwLockReadGuard<'static, Bundle
     unsafe { ORCHARD_BUNDLE_VALIDITY_CACHE.as_ref() }
         .expect("bundlecache::init() should have been called")
         .read()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 #[allow(static_mut_refs)]
@@ -175,5 +192,47 @@ pub(crate) fn orchard_bundle_validity_cache_mut() -> RwLockWriteGuard<'static, B
     unsafe { ORCHARD_BUNDLE_VALIDITY_CACHE.as_mut() }
         .expect("bundlecache::init() should have been called")
         .write()
-        .unwrap()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BundleValidityCache, CacheEntries};
+
+    /// A v7 bundle's entry hashes every signature digest, so a check whose digests differ
+    /// in one signature misses the entry of another (ZIP 248). One digest gives the entry
+    /// of a v5 or v6 bundle, as before.
+    #[test]
+    fn entry_hashes_every_signature_digest() {
+        let cache = BundleValidityCache::new("test", b"TestVeriCache___", 1 << 10);
+        let (bc, abc) = ([1; 32], [2; 32]);
+        let entry = |digests: &[[u8; 32]]| cache.compute_entry(&bc, &abc, digests).0;
+
+        let single = cache
+            .hasher
+            .clone()
+            .update(&bc)
+            .update(&abc)
+            .update(&[3; 32])
+            .finalize();
+        assert_eq!(entry(&[[3; 32]]), single.as_bytes());
+
+        let signed = [[3; 32], [4; 32], [5; 32]];
+        for index in 0..signed.len() {
+            let mut other = signed;
+            other[index][0] ^= 1;
+            assert_ne!(entry(&signed), entry(&other));
+        }
+        assert_ne!(entry(&signed), entry(&signed[..2]));
+
+        let mut queued = CacheEntries::new(true);
+        let mut cache = cache;
+        assert!(!cache.contains(cache.compute_entry(&bc, &abc, &signed), &mut queued));
+        cache.insert(queued);
+        let mut queued = CacheEntries::new(true);
+        assert!(cache.contains(cache.compute_entry(&bc, &abc, &signed), &mut queued));
+        let mut other = signed;
+        other[2][31] ^= 0x80;
+        assert!(!cache.contains(cache.compute_entry(&bc, &abc, &other), &mut queued));
+    }
 }

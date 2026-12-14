@@ -11,7 +11,9 @@ use std::sync::{
 use crossbeam_channel as channel;
 use memuse::DynamicUsage;
 use sapling::bundle::OutputDescription;
-use sapling::{bundle::GrothProofBytes, note_encryption::SaplingDomain};
+use sapling::{
+    bundle::GrothProofBytes, keys::PreparedIncomingViewingKey, note_encryption::SaplingDomain,
+};
 use zcash_note_encryption::{batch, BatchDomain, Domain, ShieldedOutput, ENC_CIPHERTEXT_SIZE};
 use zcash_primitives::{
     block::BlockHash,
@@ -206,6 +208,46 @@ impl<Item: Task> Task for WithUsageTask<Item> {
     }
 }
 
+/// Estimates the heap memory of the Common types that a batch holds.
+///
+/// Common removed `memuse::DynamicUsage` from these types (Common #589), so the batch
+/// scanner estimates their heap use itself.
+trait HeapUsage {
+    fn heap_usage(&self) -> usize;
+}
+
+impl HeapUsage for SaplingDomain {
+    fn heap_usage(&self) -> usize {
+        0
+    }
+}
+
+impl HeapUsage for OutputDescription<GrothProofBytes> {
+    fn heap_usage(&self) -> usize {
+        // Every field, including the proof, is inline.
+        0
+    }
+}
+
+impl HeapUsage for PreparedIncomingViewingKey {
+    fn heap_usage(&self) -> usize {
+        // The key holds the w-NAF form of a Jubjub scalar. `group::WnafScalar::new`
+        // reserves one `i64` digit per bit of the 32-byte scalar encoding.
+        32 * 8 * mem::size_of::<i64>()
+    }
+}
+
+impl<D: HeapUsage, Output: HeapUsage> HeapUsage for (D, Output) {
+    fn heap_usage(&self) -> usize {
+        self.0.heap_usage() + self.1.heap_usage()
+    }
+}
+
+/// Returns the heap memory of `items`: the `Vec` allocation and each item's own heap use.
+fn vec_heap_usage<T: HeapUsage>(items: &Vec<T>) -> usize {
+    items.capacity() * mem::size_of::<T>() + items.iter().map(T::heap_usage).sum::<usize>()
+}
+
 /// A batch of outputs to trial decrypt.
 struct Batch<A, D: BatchDomain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>> {
     tags: Vec<A>,
@@ -224,30 +266,28 @@ struct Batch<A, D: BatchDomain, Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE>> 
 impl<A, D, Output> DynamicUsage for Batch<A, D, Output>
 where
     A: DynamicUsage,
-    D: BatchDomain + DynamicUsage,
-    D::IncomingViewingKey: DynamicUsage,
-    Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE> + DynamicUsage,
+    D: BatchDomain + HeapUsage,
+    D::IncomingViewingKey: HeapUsage,
+    Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE> + HeapUsage,
 {
     fn dynamic_usage(&self) -> usize {
         self.tags.dynamic_usage()
-            + self.ivks.dynamic_usage()
-            + self.outputs.dynamic_usage()
+            + vec_heap_usage(&self.ivks)
+            + vec_heap_usage(&self.outputs)
             + self.repliers.dynamic_usage()
     }
 
     fn dynamic_usage_bounds(&self) -> (usize, Option<usize>) {
         let (tags_lower, tags_upper) = self.tags.dynamic_usage_bounds();
-        let (ivks_lower, ivks_upper) = self.ivks.dynamic_usage_bounds();
-        let (outputs_lower, outputs_upper) = self.outputs.dynamic_usage_bounds();
+        let ivks_usage = vec_heap_usage(&self.ivks);
+        let outputs_usage = vec_heap_usage(&self.outputs);
         let (repliers_lower, repliers_upper) = self.repliers.dynamic_usage_bounds();
 
         (
-            tags_lower + ivks_lower + outputs_lower + repliers_lower,
+            tags_lower + ivks_usage + outputs_usage + repliers_lower,
             tags_upper
-                .zip(ivks_upper)
-                .zip(outputs_upper)
                 .zip(repliers_upper)
-                .map(|(((a, b), c), d)| a + b + c + d),
+                .map(|(a, d)| a + ivks_usage + outputs_usage + d),
         )
     }
 }
@@ -418,9 +458,9 @@ where
 impl<A, D, Output, T> DynamicUsage for BatchRunner<A, D, Output, T>
 where
     A: DynamicUsage,
-    D: BatchDomain + DynamicUsage,
-    D::IncomingViewingKey: DynamicUsage,
-    Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE> + DynamicUsage,
+    D: BatchDomain + HeapUsage,
+    D::IncomingViewingKey: HeapUsage,
+    Output: ShieldedOutput<D, ENC_CIPHERTEXT_SIZE> + HeapUsage,
     T: Tasks<Batch<A, D, Output>> + DynamicUsage,
 {
     fn dynamic_usage(&self) -> usize {
@@ -688,5 +728,132 @@ impl BatchResult {
                 },
             )
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use sapling::{
+        value::NoteValue,
+        zip32::{DiversifiableFullViewingKey, ExtendedSpendingKey},
+        CommitmentTree, IncrementalWitness, Node, Rseed,
+    };
+    use transparent::{address::TransparentAddress, builder::TransparentSigningSet};
+    use zcash_primitives::transaction::{
+        builder::{BuildConfig, Builder, BundlePadding},
+        TxVersion,
+    };
+    use zcash_protocol::{memo::MemoBytes, value::Zatoshis};
+    use zip32::Scope;
+
+    use super::init_batch_scanner;
+    use crate::params::network;
+
+    /// The Regtest height at which the test network activates NU8.
+    const NU8: u32 = 12;
+
+    /// The raw incoming viewing key that C++ passes to `init_batch_scanner`.
+    fn raw_ivk(fvk: &DiversifiableFullViewingKey) -> [u8; 32] {
+        fvk.to_ivk(Scope::External).0.to_bytes()
+    }
+
+    /// The batch scanner trial-decrypts the Sapling outputs of a v7 transaction (ZIP 248
+    /// "Support for receiving funds in v7 transactions"), which Common's `Builder` makes
+    /// here from a Sapling spend, a Sapling output and a legacy transparent output.
+    #[test]
+    fn batch_scans_v7_sapling_outputs() {
+        let params = *network("regtest", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, NU8 as i32).unwrap();
+        let sender = ExtendedSpendingKey::master(&[1; 32]);
+        let sender_fvk = sender.to_diversifiable_full_viewing_key();
+        let recipient_fvk =
+            ExtendedSpendingKey::master(&[2; 32]).to_diversifiable_full_viewing_key();
+        let recipient = recipient_fvk.default_address().1;
+
+        let note = sender_fvk
+            .default_address()
+            .1
+            .create_note(NoteValue::from_raw(50_000), Rseed::AfterZip212([3; 32]));
+        let mut tree = CommitmentTree::empty();
+        tree.append(Node::from_cmu(&note.cmu())).unwrap();
+        let witness = IncrementalWitness::from_tree(tree).unwrap();
+
+        let mut builder = Builder::new(
+            params,
+            NU8.into(),
+            BuildConfig::Standard {
+                sapling_anchor: Some(witness.root().into()),
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+        builder
+            .add_sapling_spend::<Infallible>(
+                sender_fvk.fvk().clone(),
+                note,
+                witness.path().unwrap(),
+            )
+            .unwrap();
+        builder
+            .add_sapling_output::<Infallible>(
+                None,
+                recipient,
+                Zatoshis::const_from_u64(20_000),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        // One Sapling spend, two Sapling outputs and one transparent output are three
+        // logical actions, so the ZIP 317 fee is 15,000.
+        builder
+            .add_transparent_output(
+                &TransparentAddress::PublicKeyHash([0; 20]),
+                Zatoshis::const_from_u64(15_000),
+            )
+            .unwrap();
+        let tx = builder
+            .mock_build(
+                &TransparentSigningSet::new(),
+                &[sender],
+                &[],
+                rand_10::rng(),
+            )
+            .unwrap()
+            .transaction()
+            .clone();
+        assert_eq!(tx.version(), TxVersion::V7);
+        let mut bytes = vec![];
+        tx.write(&mut bytes).unwrap();
+        let txid = *tx.txid().as_ref();
+
+        let block_tag = [7; 32];
+        let ivk = raw_ivk(&recipient_fvk);
+        let mut scanner = init_batch_scanner(&params, &[ivk, raw_ivk(&sender_fvk)]).unwrap();
+        scanner.add_transaction(block_tag, &bytes, NU8).unwrap();
+        scanner.flush();
+        let found = scanner.collect_results(block_tag, txid).get_sapling();
+
+        // Only the recipient's output decrypts; the builder's padding output pays no key.
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].txid, txid);
+        assert_eq!(found[0].ivk, ivk);
+        assert_eq!(found[0].diversifier, recipient.diversifier().0);
+        let output = tx.sapling_bundle().unwrap().shielded_outputs()[found[0].output as usize]
+            .cmu()
+            .to_bytes();
+        let expected = sapling::note_encryption::try_sapling_note_decryption(
+            &sapling::keys::PreparedIncomingViewingKey::new(&recipient_fvk.to_ivk(Scope::External)),
+            &tx.sapling_bundle().unwrap().shielded_outputs()[found[0].output as usize],
+            sapling::note_encryption::Zip212Enforcement::On,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(expected.cmu().to_bytes(), output);
+        assert_eq!(expected.value().inner(), 20_000);
     }
 }

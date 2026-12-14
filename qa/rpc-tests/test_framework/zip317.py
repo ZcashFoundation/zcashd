@@ -12,12 +12,17 @@
 from test_framework.mininode import COIN
 from decimal import Decimal
 
-# The fee per logical action, in zatoshis. See https://zips.z.cash/zip-0317#fee-calculation.
-MARGINAL_FEE = 5000
+# The fee per logical action, in zatoshis. ZIP 317 specifies 5000; zcashd-compat charges 1000
+# (MARGINAL_FEE in src/zip317.h). See https://zips.z.cash/zip-0317#fee-calculation.
+MARGINAL_FEE = 1000
 
 # The lower bound on the number of logical actions in a tx, for purposes of fee calculation. See
 # https://zips.z.cash/zip-0317#fee-calculation.
 GRACE_ACTIONS = 2
+
+# The fee per logical action that the mempool requires, as Zakura's does
+# (MEMPOOL_MARGINAL_FEE in src/zip317.h). The wallet still pays MARGINAL_FEE.
+MEMPOOL_MARGINAL_FEE = 400
 
 # The minimum ZIP 317 fee.
 MINIMUM_FEE = MARGINAL_FEE * GRACE_ACTIONS
@@ -26,6 +31,12 @@ MINIMUM_FEE = MARGINAL_FEE * GRACE_ACTIONS
 # times greater than a transaction that pays exactly the conventional fee. See
 # https://zips.z.cash/zip-0317#recommended-algorithm-for-block-template-construction
 WEIGHT_RATIO_CAP = 4
+
+# The wallet refuses an explicit fee above this multiple of its conventional fee
+# (EXPLICIT_FEE_RATIO_CAP in src/zip317.h): the limit stock zcashd applies, 4 times its 5000
+# zatoshis per logical action.
+ZIP317_MARGINAL_FEE = 5000
+EXPLICIT_FEE_RATIO_CAP = WEIGHT_RATIO_CAP * ZIP317_MARGINAL_FEE // MARGINAL_FEE
 
 # Default limit on the number of unpaid actions in a block. See
 # https://zips.z.cash/zip-0317#recommended-algorithm-for-block-template-construction

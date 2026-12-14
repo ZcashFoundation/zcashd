@@ -12,6 +12,7 @@
 
 #include <rust/transaction.h>
 
+#include <optional>
 #include <vector>
 #include <stdint.h>
 #include <string>
@@ -98,10 +99,29 @@ struct PrecomputedTransactionData
     uint256 hashPrevouts, hashSequence, hashOutputs, hashJoinSplits, hashShieldedSpends, hashShieldedOutputs;
     /** Precomputed transaction parts. */
     std::unique_ptr<PrecomputedTxParts, decltype(&zcash_transaction_precomputed_free)> preTx;
+    /**
+     * The ZIP 248 signature digests and prepared PQ inputs of a v7 transaction, from the
+     * constructor that takes the PQ coins. Empty for every other transaction.
+     */
+    std::optional<rust::Box<v7::Precomputed>> v7Precomputed;
 
+    /** A v7 transaction gets no signature data from this constructor. */
     PrecomputedTransactionData(
         const CTransaction& tx,
         const std::vector<CTxOut>& allPrevOutputs);
+
+    /**
+     * Precomputes the signature data of `tx`, whose legacy transparent inputs spend
+     * `allPrevOutputs` and whose PQ inputs spend `pqPrevOutputs`, each in input order.
+     *
+     * For a v7 transaction this computes `v7Precomputed`, and throws `rust::Error` if
+     * Rust cannot read the outputs. Its digests are unavailable if the outputs do not
+     * describe the inputs.
+     */
+    PrecomputedTransactionData(
+        const CTransaction& tx,
+        const std::vector<CTxOut>& allPrevOutputs,
+        const std::vector<CTxOut>& pqPrevOutputs);
 
     PrecomputedTransactionData(
         const CTransaction& tx,

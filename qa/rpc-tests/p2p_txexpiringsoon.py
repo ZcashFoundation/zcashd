@@ -5,11 +5,10 @@
 
 from decimal import Decimal
 
-from test_framework.authproxy import JSONRPCException
 from test_framework.mininode import NodeConn, NetworkThread, CInv, \
     msg_mempool, msg_getdata, msg_tx, mininode_lock, SAPLING_PROTO_VERSION
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, connect_nodes_bi, fail, \
+from test_framework.util import assert_equal, connect_nodes_bi, \
     p2p_port, start_nodes, sync_blocks, sync_mempools
 from test_framework.zip317 import conventional_fee
 
@@ -47,7 +46,7 @@ class TxExpiringSoonTest(BitcoinTestFramework):
 
         return tx
 
-    def verify_inv(self, testnode, tx):
+    def verify_invs(self, testnode, txs):
         # Make sure we are synced before sending the mempool message
         testnode.sync_with_ping()
 
@@ -61,8 +60,7 @@ class TxExpiringSoonTest(BitcoinTestFramework):
 
         with mininode_lock:
             msg = testnode.last_inv
-            assert_equal(len(msg.inv), 1)
-            assert_equal(tx.sha256, msg.inv[0].hash)
+            assert_equal({tx.sha256 for tx in txs}, {inv.hash for inv in msg.inv})
 
     def send_data_message(self, testnode, tx):
         # Send p2p message "getdata" to verify tx gets sent in "tx" message
@@ -113,29 +111,29 @@ class TxExpiringSoonTest(BitcoinTestFramework):
         assert_equal(self.nodes[1].getblockcount(), 200)
         assert_equal(self.nodes[2].getblockcount(), 0)
 
-        # Mininodes send expiring soon transaction in "tx" message to zcashd node
-        self.send_transaction(testnode0, coinbase_blocks[0], node_address, 203)
-
-        # Assert that the tx is not in the mempool (expiring soon)
-        assert_equal([], self.nodes[0].getrawmempool())
-        assert_equal([], self.nodes[1].getrawmempool())
+        # Mininodes send an expiring soon transaction in a "tx" message to the zcashd node.
+        # Like Zakura's, the mempool accepts it, because the next block can still include it.
+        tx1 = self.send_transaction(testnode0, coinbase_blocks[0], node_address, 203)
+        assert_equal([tx1.hash], self.nodes[0].getrawmempool())
+        assert_equal([tx1.hash], self.nodes[1].getrawmempool())
         assert_equal([], self.nodes[2].getrawmempool())
 
-        # Mininodes send transaction in "tx" message to zcashd node
+        # Mininodes send a transaction that is not expiring soon
         tx2 = self.send_transaction(testnode0, coinbase_blocks[1], node_address, 204)
-
-        # tx2 is not expiring soon
-        assert_equal([tx2.hash], self.nodes[0].getrawmempool())
-        assert_equal([tx2.hash], self.nodes[1].getrawmempool())
+        assert_equal({tx1.hash, tx2.hash}, set(self.nodes[0].getrawmempool()))
+        assert_equal({tx1.hash, tx2.hash}, set(self.nodes[1].getrawmempool()))
         # node 2 is isolated
         assert_equal([], self.nodes[2].getrawmempool())
 
-        # Verify txid for tx2
-        self.verify_inv(testnode0, tx2)
+        # Both transactions are announced and served
+        self.verify_invs(testnode0, {tx1, tx2})
+        self.send_data_message(testnode0, tx1)
+        self.verify_last_tx(testnode0, tx1)
         self.send_data_message(testnode0, tx2)
         self.verify_last_tx(testnode0, tx2)
 
-        # Sync and mine an empty block with node 2, leaving tx in the mempool of node0 and node1
+        # Sync and mine an empty block with node 2, leaving the transactions in the mempool
+        # of node0 and node1
         for blkhash in coinbase_blocks:
             blk = self.nodes[0].getblock(blkhash, 0)
             self.nodes[2].submitblock(blk)
@@ -149,62 +147,25 @@ class TxExpiringSoonTest(BitcoinTestFramework):
         # Reconnect node 2 to the network
         connect_nodes_bi(self.nodes, 0, 2)
 
-        # Set up test node for node 2
-        testnode2 = TestNode()
-        connections.append(NodeConn('127.0.0.1', p2p_port(2), self.nodes[2],
-                                    testnode2, "regtest", SAPLING_PROTO_VERSION))
-        testnode2.add_connection(connections[-1])
-
         # Verify block count
         sync_blocks(self.nodes[:3])
         assert_equal(self.nodes[0].getblockcount(), 201)
         assert_equal(self.nodes[1].getblockcount(), 201)
         assert_equal(self.nodes[2].getblockcount(), 201)
 
-        # Verify contents of mempool
-        assert_equal([tx2.hash], self.nodes[0].getrawmempool())
-        assert_equal([tx2.hash], self.nodes[1].getrawmempool())
-        assert_equal([], self.nodes[2].getrawmempool())
+        # The transactions stay in the mempools until the tip reaches their expiry heights
+        assert({tx1.hash, tx2.hash}.issubset(set(self.nodes[0].getrawmempool())))
+        assert({tx1.hash, tx2.hash}.issubset(set(self.nodes[1].getrawmempool())))
 
-        # Confirm tx2 cannot be submitted to a mempool because it is expiring soon.
-        try:
-            rawtx2 = tx2.serialize().hex()
+        # tx2 expires soon at tip 201, and node 2 still accepts it
+        rawtx2 = tx2.serialize().hex()
+        if tx2.hash not in self.nodes[2].getrawmempool():
             self.nodes[2].sendrawtransaction(rawtx2)
-            fail("Sending transaction should have failed")
-        except JSONRPCException as e:
-            assert_equal(
-                "tx-expiring-soon: expiryheight is 204 but should be at least 205 to avoid transaction expiring soon",
-                e.error['message']
-            )
+        assert(tx2.hash in self.nodes[2].getrawmempool())
 
+        # Node 0 still replies to "getdata" for tx2 with a "tx" message
         self.send_data_message(testnode0, tx2)
-
-        # Sync up with node after p2p messages delivered
-        testnode0.sync_with_ping()
-
-        # Verify node 0 does not reply to "getdata" by sending "tx" message, as tx2 is expiring soon
-        with mininode_lock:
-            assert_equal(testnode0.last_tx, None)
-
-        # Verify mininode received a "notfound" message containing the txid of tx2
-        with mininode_lock:
-            msg = testnode0.last_notfound
-            assert_equal(len(msg.inv), 1)
-            assert_equal(tx2.sha256, msg.inv[0].hash)
-
-        # Create a transaction to verify that processing of "getdata" messages is functioning
-        tx3 = self.send_transaction(testnode0, coinbase_blocks[2], node_address, 999)
-
-        self.send_data_message(testnode0, tx3)
-        self.verify_last_tx(testnode0, tx3)
-        # Verify txid for tx3 is returned in "inv", but tx2 which is expiring soon is not returned
-        self.verify_inv(testnode0, tx3)
-        self.verify_inv(testnode2, tx3)
-
-        # Verify contents of mempool
-        assert_equal({tx2.hash, tx3.hash}, set(self.nodes[0].getrawmempool()))
-        assert_equal({tx2.hash, tx3.hash}, set(self.nodes[1].getrawmempool()))
-        assert_equal({tx3.hash}, set(self.nodes[2].getrawmempool()))
+        self.verify_last_tx(testnode0, tx2)
 
         # Verify banscore for nodes are still zero
         assert_equal(0, sum(peer["banscore"] for peer in self.nodes[0].getpeerinfo()))

@@ -4,6 +4,7 @@
 #include "base58.h"
 #include "chainparams.h"
 #include "consensus/merkle.h"
+#include "core_io.h"
 #include "fs.h"
 #include "init.h"
 #include "key_io.h"
@@ -13,6 +14,7 @@
 #include "transaction_builder.h"
 #include "ui_interface.h"
 #include "gtest/utils.h"
+#include "gtest/data/tx-orchard-pre-nu6.3.h"
 #include "util/test.h"
 #include "wallet/wallet.h"
 #include "zcash/JoinSplit.hpp"
@@ -139,6 +141,7 @@ TEST(WalletTests, SetupDatadirLocationRunAsFirstTest) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
 }
 
 TEST(WalletTests, WalletNetworkSerialization) {
@@ -150,6 +153,7 @@ TEST(WalletTests, WalletNetworkSerialization) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
 
     // create a new testnet wallet and generate a seed
     CWallet wallet(Params(), "wallet.dat");
@@ -171,6 +175,33 @@ TEST(WalletTests, WalletNetworkSerialization) {
     // load should fail due to being associated with the wrong network
     bool fFirstRunRet;
     EXPECT_EQ(restored.LoadWallet(fFirstRunRet), DB_WRONG_NETWORK);
+}
+
+TEST(WalletTests, OlderWalletCanRewriteAnIronwoodRecordWithoutItsTrailingHints) {
+    CMutableTransaction tx;
+    tx.fOverwintered = true;
+    tx.nVersionGroupId = V6_VERSION_GROUP_ID;
+    tx.nVersion = V6_TX_VERSION;
+    tx.nConsensusBranchId = NetworkUpgradeInfo[Consensus::UPGRADE_NU6_3].nBranchId;
+    CWalletTx original(nullptr, CTransaction(tx));
+    original.mapValue["ironwoodmeta"] = "1";
+
+    CDataStream record(SER_DISK, CLIENT_VERSION);
+    record << original;
+    // Old writers preserved unrecognized map keys and ended immediately after Orchard.
+    CDataStream suffix(SER_DISK, CLIENT_VERSION);
+    suffix << original.ironwoodTxMeta;
+    record.resize(record.size() - suffix.size());
+
+    CWalletTx restored;
+    record >> restored;
+    EXPECT_EQ(restored.GetHash(), original.GetHash());
+    EXPECT_TRUE(restored.missingIronwoodTxMeta);
+    CDataStream rewritten(SER_DISK, CLIENT_VERSION);
+    rewritten << restored;
+    CWalletTx beforeRescan;
+    rewritten >> beforeRescan;
+    EXPECT_TRUE(beforeRescan.missingIronwoodTxMeta);
 }
 
 TEST(WalletTests, SproutNoteDataSerialisation) {
@@ -808,36 +839,22 @@ TEST(WalletTests, GetConflictedOrchardNotes) {
 
     auto consensusParams = RegtestActivateNU5();
     TestWallet wallet(Params());
-    wallet.GenerateNewSeed();
+
+    // Common proves Orchard only with the NU6.3 circuit (zakura-core/common #553), so this
+    // test reads stored NU5 transactions. They pay and spend account 0 of the seed whose
+    // 32 entropy bytes are all 0x01.
+    auto seed = MnemonicSeed::FromEntropy(RawHDSeed(32, 1), wallet.BIP44CoinType()).value();
+    ASSERT_TRUE(wallet.SetMnemonicSeed(seed));
+    wallet.SetMnemonicHDChain(CHDChain(seed.Fingerprint(), GetTime()), true);
 
     LOCK2(cs_main, wallet.cs_wallet);
 
     // Create an account.
-    auto ufvk = wallet.GenerateNewUnifiedSpendingKey().first;
-    auto fvk = ufvk.GetOrchardKey().value();
-    auto ivk = fvk.ToIncomingViewingKey();
-    libzcash::diversifier_index_t j(0);
-    auto recipient = ivk.Address(j);
+    wallet.GenerateNewUnifiedSpendingKey();
 
-    uint256 orchardAnchor;
-
-    // Generate transparent funds
-    CBasicKeyStore keystore;
-    CKey tsk = AddTestCKeyToKeyStore(keystore);
-    auto tkeyid = tsk.GetPubKey().GetID();
-    auto scriptPubKey = GetScriptForDestination(tkeyid);
-
-    // Generate a bundle containing output note A.
-    auto builder = TransactionBuilder(Params(), 1, orchardAnchor, SaplingMerkleTree::empty_root(), &keystore);
-    builder.AddTransparentInput(COutPoint(uint256(), 0), scriptPubKey, 5000);
-    builder.AddOrchardOutput(std::nullopt, recipient, 4000, {});
-    auto maybeTx = builder.Build();
-    EXPECT_TRUE(maybeTx.IsTx());
-    if (maybeTx.IsError()) {
-        std::cerr << "Failed to build transaction: " << maybeTx.GetError() << std::endl;
-        GTEST_FAIL();
-    }
-    auto tx = maybeTx.GetTxOrThrow();
+    // A transaction containing output note A.
+    CTransaction tx;
+    ASSERT_NO_THROW(DecodeHexTx(tx, txdataOrchardDepositNU5));
     CWalletTx wtx {&wallet, tx};
 
     // Fake-mine the transaction
@@ -879,36 +896,16 @@ TEST(WalletTests, GetConflictedOrchardNotes) {
     EXPECT_EQ(0, saplingEntries.size());
     EXPECT_EQ(1, orchardEntries.size());
 
-    // Generate another recipient
-    libzcash::diversifier_index_t j2(1);
-    auto recipient2 = ivk.Address(j2);
-
-    // Generate tx to spend note A
-    auto builder2 = TransactionBuilder(Params(), 2, orchardTree.root(), SaplingMerkleTree::empty_root());
     // The wallet checkpointed this single block at height 0, so the anchor (the
     // tree root after that block) is at absolute height 0.
-    auto noteToSpend = std::move(wallet.GetOrchardSpendInfo(orchardEntries, orchardTree.root(), 0)[0]);
-    builder2.AddOrchardSpend(std::move(noteToSpend.first), std::move(noteToSpend.second));
-    auto maybeTx2 = builder2.Build();
-    EXPECT_TRUE(maybeTx2.IsTx());
-    if (maybeTx2.IsError()) {
-        std::cerr << "Failed to build transaction: " << maybeTx2.GetError() << std::endl;
-        GTEST_FAIL();
-    }
-    auto tx2 = maybeTx2.GetTxOrThrow();
-    CWalletTx wtx2 {&wallet, tx2};
+    EXPECT_EQ(1, wallet.GetOrchardSpendInfo(orchardEntries, orchardTree.root(), 0).size());
 
-    // Generate conflicting tx to spend note A
-    auto noteToSpend2 = std::move(wallet.GetOrchardSpendInfo(orchardEntries, orchardTree.root(), 0)[0]);
-    auto builder3 = TransactionBuilder(Params(), 2, orchardTree.root(), SaplingMerkleTree::empty_root());
-    builder3.AddOrchardSpend(std::move(noteToSpend2.first), std::move(noteToSpend2.second));
-    auto maybeTx3 = builder3.Build();
-    EXPECT_TRUE(maybeTx3.IsTx());
-    if (maybeTx3.IsError()) {
-        std::cerr << "Failed to build transaction: " << maybeTx3.GetError() << std::endl;
-        GTEST_FAIL();
-    }
-    auto tx3 = maybeTx3.GetTxOrThrow();
+    // Two stored transactions that spend note A.
+    CTransaction tx2;
+    ASSERT_NO_THROW(DecodeHexTx(tx2, txdataOrchardSpendANU5));
+    CWalletTx wtx2 {&wallet, tx2};
+    CTransaction tx3;
+    ASSERT_NO_THROW(DecodeHexTx(tx3, txdataOrchardSpendBNU5));
     CWalletTx wtx3 {&wallet, tx3};
 
     auto hash2 = wtx2.GetHash();
@@ -955,6 +952,27 @@ protected:
     void TearDown() override { DisconnectMockUIInterface(); }
     MockUIInterface mock_;
 };
+
+TEST_F(OrchardDivergenceTest, StaleIronwoodCheckpointRequestsCleanShutdown) {
+    auto consensus = RegtestActivateNU5();
+    consensus.vUpgrades[Consensus::UPGRADE_NU6_3].nActivationHeight = 0;
+    TestWallet wallet(Params());
+    MerkleFrontiers frontiers;
+    CBlock block;
+    CBlockIndex index(block);
+    LOCK2(cs_main, wallet.cs_wallet);
+    index.nHeight = 1;
+    wallet.IncrementNoteWitnesses(consensus, &index, &block, frontiers, true, false);
+    EXPECT_FALSE(ShutdownRequested());
+
+    // Skip a height so the next checkpoint cannot extend the Ironwood tree.
+    index.nHeight = 3;
+    EXPECT_CALL(mock_, ThreadSafeMessageBox(
+        ::testing::_, ::testing::_, CClientUIInterface::MSG_ERROR)).WillOnce(::testing::Return(false));
+    wallet.IncrementNoteWitnesses(consensus, &index, &block, frontiers, true, false);
+    EXPECT_TRUE(ShutdownRequested());
+    RegtestDeactivateNU5();
+}
 
 // Regression test for #5960. When the re-enabled forward consistency check connects a
 // block near the tip and finds the wallet's Orchard note commitment tree root
@@ -1214,6 +1232,7 @@ TEST(WalletTests, NavigateFromSaplingNullifierToNote) {
         .sprout = sproutFrontier,
         .sapling = testNote.tree,
         .orchard = orchardFrontier,
+        .ironwood = {},
     };
 
     // Verify dummy note is unspent
@@ -1605,6 +1624,7 @@ TEST(WalletTests, CachedWitnessesChainTip) {
             .sprout = frontiers.sprout,
             .sapling = frontiers.sapling,
             .orchard = frontiers.orchard,
+            .ironwood = frontiers.ironwood,
         };
         wallet.IncrementNoteWitnesses(Params().GetConsensus(), &index2, &block2, frontiers2, true, false);
 
@@ -1749,6 +1769,7 @@ TEST(WalletTests, CachedWitnessesCleanIndex) {
         .sprout = frontiers.sprout,
         .sapling = frontiers.sapling,
         .orchard = frontiers.orchard,
+        .ironwood = frontiers.ironwood,
     };
     std::vector<std::optional<SproutWitness>> sproutWitnesses;
     std::vector<std::optional<SaplingWitness>> saplingWitnesses;
@@ -2072,7 +2093,7 @@ TEST(WalletTests, SetBestChainIgnoresTxsWithoutShieldedData) {
     EXPECT_CALL(walletdb, WriteTx(wtxSaplingTransparent))
         .Times(0);
     EXPECT_CALL(walletdb, WriteOrchardWitnesses)
-        .WillOnce(Return(true));
+        .Times(2).WillRepeatedly(Return(true));
     EXPECT_CALL(walletdb, WriteWitnessCacheSize(0))
         .WillOnce(Return(true));
     EXPECT_CALL(walletdb, WriteBestBlock(loc))
@@ -2204,6 +2225,7 @@ TEST(WalletTests, UpdatedSaplingNoteData) {
         .sprout = sproutFrontier,
         .sapling = testNote.tree,
         .orchard = orchardFrontier,
+        .ironwood = {},
     };
 
     // Wallet contains extfvk1 but not extfvk2

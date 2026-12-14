@@ -7,6 +7,7 @@
 #include "rpc/client.h"
 
 #include "consensus/merkle.h"
+#include "core_io.h"
 #include "fs.h"
 #include "key_io.h"
 #include "main.h"
@@ -42,6 +43,8 @@
 #include <boost/format.hpp>
 
 #include <univalue.h>
+
+#include <rust/bridge.h>
 
 using namespace std;
 
@@ -315,18 +318,19 @@ BOOST_AUTO_TEST_CASE(rpc_wallet)
         }
     };
 
-    auto check_lockbox_streams = [](UniValue obj, std::vector<std::string> recipients, std::vector<double> amounts) {
-        size_t n = recipients.size();
-        BOOST_REQUIRE_EQUAL(amounts.size(), n);
-        UniValue lockboxstreams = find_value(obj, "lockboxstreams");
-        BOOST_CHECK_EQUAL(lockboxstreams.size(), n);
-        if (lockboxstreams.size() != n) return;
-
-        for (int i = 0; i < n; i++) {
-            UniValue fsobj = lockboxstreams[i];
-            BOOST_CHECK_EQUAL(find_value(fsobj, "recipient").get_str(), recipients[i]);
-            BOOST_CHECK_EQUAL(find_value(fsobj, "specification").get_str(), "https://zips.z.cash/zip-0214");
-            BOOST_CHECK_EQUAL(find_value(fsobj, "value").get_real(), amounts[i]);
+    struct ExpectedLockbox {
+        std::string recipient;
+        double amount;
+        std::string specification = "https://zips.z.cash/zip-0214";
+    };
+    auto check_lockbox_streams = [](const UniValue& obj, const std::vector<ExpectedLockbox>& expected) {
+        const auto& streams = find_value(obj, "lockboxstreams");
+        BOOST_REQUIRE_EQUAL(streams.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            const auto& stream = streams[i];
+            BOOST_CHECK_EQUAL(find_value(stream, "recipient").get_str(), expected[i].recipient);
+            BOOST_CHECK_EQUAL(find_value(stream, "specification").get_str(), expected[i].specification);
+            BOOST_CHECK_EQUAL(find_value(stream, "value").get_real(), expected[i].amount);
         }
     };
 
@@ -378,8 +382,7 @@ BOOST_AUTO_TEST_CASE(rpc_wallet)
                                    {
                                        "t3cFfPt1Bcvgez9ZbMBFWeZsskxTkPzGCow"
                                    });
-        check_lockbox_streams(obj, { "Lockbox NU6" },
-                                   { 0.1875,       });
+        check_lockbox_streams(obj, {{"Lockbox NU6", 0.1875}});
     } else {
         BOOST_CHECK(find_value(obj, "fundingstreams").empty());
         BOOST_CHECK(find_value(obj, "lockboxstreams").empty());
@@ -395,8 +398,7 @@ BOOST_AUTO_TEST_CASE(rpc_wallet)
                                    {
                                        "t3cFfPt1Bcvgez9ZbMBFWeZsskxTkPzGCow"
                                    });
-        check_lockbox_streams(obj, { "Coinholder-Controlled Fund to third halving" },
-                                   { 0.1875,       });
+        check_lockbox_streams(obj, {{"Coinholder-Controlled Fund to third halving", 0.1875}});
     } else {
         BOOST_CHECK(find_value(obj, "fundingstreams").empty());
         BOOST_CHECK(find_value(obj, "lockboxstreams").empty());
@@ -408,25 +410,32 @@ BOOST_AUTO_TEST_CASE(rpc_wallet)
     check_funding_streams(obj, { "Zcash Community Grants to third halving" },
                                { 0.125 },
                                { "t3cFfPt1Bcvgez9ZbMBFWeZsskxTkPzGCow" });
-    check_lockbox_streams(obj, { "Coinholder-Controlled Fund to third halving" },
-                               { 0.1875 });
+    check_lockbox_streams(obj, {{"Coinholder-Controlled Fund to third halving", 0.1875}});
 
-    // NU7 reduces the per-block subsidy and moves the third halving. Funding
-    // continues through the old halving height, with the ZIP 2008 recipient
-    // starting at the first address period after activation.
-    for (int height : {3543405, 3543406, 3612389, 3612390, 4406400, 6132389}) {
+    // NU7 reduces the subsidy. The ZIP 2008 recipient starts at the next
+    // address period, and NU8 redirects the grants share to a second lockbox.
+    constexpr int nu8 = 3685000;
+    for (int height : {3543405, 3543406, 3612389, 3612390, nu8 - 1, nu8, nu8 + 1, 4406400, 6132389}) {
         BOOST_TEST_CONTEXT("Mainnet subsidy at height " << height) {
             BOOST_CHECK_NO_THROW(retValue = CallRPC("getblocksubsidy " + std::to_string(height)));
             obj = retValue.get_obj();
             BOOST_CHECK_EQUAL(find_value(obj, "miner").get_real(), 0.41666668);
             BOOST_CHECK_EQUAL(find_value(obj, "founders").get_real(), 0.0);
-            check_funding_streams(obj, { "Zcash Community Grants to third halving" },
-                                       { 0.04166666 },
-                                       { height < 3612390
-                                           ? "t3cFfPt1Bcvgez9ZbMBFWeZsskxTkPzGCow"
-                                           : "t1MkHnkxVjNpNbCrSs3AJ8J7ZSp6NTYiUcG" });
-            check_lockbox_streams(obj, { "Coinholder-Controlled Fund to third halving" },
-                                       { 0.06249999 });
+            const ExpectedLockbox coinholderFund{"Coinholder-Controlled Fund to third halving", 0.06249999};
+            if (height < nu8) {
+                check_funding_streams(obj, { "Zcash Community Grants to third halving" },
+                                           { 0.04166666 },
+                                           { height < 3612390
+                                               ? "t3cFfPt1Bcvgez9ZbMBFWeZsskxTkPzGCow"
+                                               : "t1MkHnkxVjNpNbCrSs3AJ8J7ZSp6NTYiUcG" });
+                check_lockbox_streams(obj, {coinholderFund});
+            } else {
+                BOOST_CHECK(!obj.exists("fundingstreams"));
+                check_lockbox_streams(obj, {
+                    coinholderFund,
+                    {"Future Dev and Legal Defense Fund Lockbox", 0.04166666, "https://zips.z.cash/zip-1018"},
+                });
+            }
         }
     }
 
@@ -1824,5 +1833,157 @@ BOOST_AUTO_TEST_CASE(rpc_gettransaction_status_blossom)
     RegtestDeactivateBlossom();
 }
 
+BOOST_AUTO_TEST_CASE(rpc_z_mergetoaddress_pq_foreign_receiver)
+{
+    (void) RegtestActivateNU8(false);
+    struct RestoreParams {
+        ~RestoreParams() { RegtestDeactivateNU8(); }
+    } restore;
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    if (!pwalletMain->HaveMnemonicSeed()) {
+        pwalletMain->GenerateNewSeed();
+    }
+    const auto account0 = pwalletMain->GenerateNewUnifiedSpendingKey().second;
+    const auto account1 = pwalletMain->GenerateNewUnifiedSpendingKey().second;
+
+    auto res0 = pwalletMain->GenerateUnifiedAddress(
+        account0, {ReceiverType::PQ, ReceiverType::Orchard}, libzcash::diversifier_index_t(0));
+    auto* ua0 = std::get_if<std::pair<libzcash::UnifiedAddress, libzcash::diversifier_index_t>>(&res0);
+    BOOST_REQUIRE(ua0 != nullptr);
+
+    auto res1 = pwalletMain->GenerateUnifiedAddress(
+        account1, {ReceiverType::PQ}, libzcash::diversifier_index_t(0));
+    auto* ua1 = std::get_if<std::pair<libzcash::UnifiedAddress, libzcash::diversifier_index_t>>(&res1);
+    BOOST_REQUIRE(ua1 != nullptr);
+
+    KeyIO keyIO(Params());
+    const std::string ownPqStr = keyIO.EncodePaymentAddress(ua0->first);
+    const libzcash::PqTransparentReceiver foreignPq(
+        PQ_SCHEME_BONSAI, uint256S("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"));
+
+    // Mixed Revision 2 UA pairing account 0's own Orchard receiver with a foreign PQ receiver.
+    // GetUFVKIdForAddress would skip the unknown PQ receiver and match account 0 via Orchard;
+    // z_mergetoaddress must validate the PQ receiver directly and reject this destination/source.
+    libzcash::UnifiedAddress mixedOrchardForeignPq(libzcash::UnifiedAddressRevision::R2);
+    BOOST_REQUIRE(mixedOrchardForeignPq.AddReceiver(ua0->first.GetOrchardReceiver().value()));
+    BOOST_REQUIRE(mixedOrchardForeignPq.AddReceiver(foreignPq));
+    const std::string mixedOrchardForeignPqStr = keyIO.EncodePaymentAddress(mixedOrchardForeignPq);
+
+    // Foreign PQ-only Revision 2 UA.
+    libzcash::UnifiedAddress foreignPqOnly(libzcash::UnifiedAddressRevision::R2);
+    BOOST_REQUIRE(foreignPqOnly.AddReceiver(foreignPq));
+    const std::string foreignPqOnlyStr = keyIO.EncodePaymentAddress(foreignPqOnly);
+
+    // Mixed Revision 2 UA pairing account 0's own Orchard receiver with account 1's PQ receiver.
+    libzcash::UnifiedAddress crossAccountDest(libzcash::UnifiedAddressRevision::R2);
+    BOOST_REQUIRE(crossAccountDest.AddReceiver(ua0->first.GetOrchardReceiver().value()));
+    BOOST_REQUIRE(crossAccountDest.AddReceiver(ua1->first.GetPqReceiver().value()));
+    const std::string crossAccountDestStr = keyIO.EncodePaymentAddress(crossAccountDest);
+
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\"] " + mixedOrchardForeignPqStr,
+        "PQ coins merge only to an issued PQ address of the same account.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\"] " + foreignPqOnlyStr,
+        "PQ coins merge only to an issued PQ address of the same account.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\"] " + crossAccountDestStr,
+        "PQ coins merge only to an issued PQ address of the same account.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + mixedOrchardForeignPqStr + "\"] " + ownPqStr,
+        "PQ addresses to merge must belong to one account of this wallet.");
+    CheckRPCThrows(
+        "z_mergetoaddress [\"" + ownPqStr + "\",\"" + crossAccountDestStr + "\"] " + ownPqStr,
+        "PQ addresses to merge must belong to one account of this wallet.");
+}
+
+BOOST_AUTO_TEST_CASE(fundrawtransaction_refuses_v7)
+{
+    const CScript opTrue = CScript() << OP_TRUE;
+    const CScript spk = GetScriptForDestination(CScriptID(opTrue));
+    const CScript scriptSig = CScript() << ToByteVector(opTrue);
+    const std::vector<uint8_t> sigBytes(scriptSig.begin(), scriptSig.end());
+    const std::vector<uint8_t> spkBytes(spk.begin(), spk.end());
+
+    auto builder = v7_test::new_builder();
+    builder->set_header(NetworkUpgradeInfo[Consensus::UPGRADE_NU8].nBranchId, 0);
+    builder->add_legacy_input(std::array<uint8_t, 32>{1}, 0, {sigBytes.data(), sigBytes.size()}, 0xffffffff, 1000);
+    builder->add_legacy_output(1000, {spkBytes.data(), spkBytes.size()});
+    const auto bytes = builder->build();
+    CDataStream ss(
+        reinterpret_cast<const char*>(bytes.data()),
+        reinterpret_cast<const char*>(bytes.data() + bytes.size()),
+        SER_NETWORK, PROTOCOL_VERSION);
+    CTransaction v7Tx;
+    ss >> v7Tx;
+    BOOST_REQUIRE(v7Tx.IsV7());
+
+    try {
+        CallRPC("fundrawtransaction " + EncodeHexTx(v7Tx));
+        BOOST_ERROR("fundrawtransaction accepted a v7 transaction");
+    } catch (const std::runtime_error& e) {
+        BOOST_CHECK_EQUAL(e.what(), std::string("fundrawtransaction does not support v7 transactions"));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_walletpassphrase_relocks_on_error)
+{
+    SecureString strWalletPass;
+    strWalletPass.reserve(100);
+    strWalletPass = "pq-timer-pass";
+
+    PushCurrentDirectory push_dir(GetArg("-datadir", "/tmp/thisshouldnothappen"));
+    BOOST_REQUIRE(pwalletMain->EncryptWallet(strWalletPass));
+    BOOST_REQUIRE(pwalletMain->IsLocked());
+
+    // 1. Without a timer interface registered, RPCRunLater throws and walletpassphrase must
+    //    re-lock the wallet rather than leaving it unlocked with no auto-lock timer.
+    BOOST_CHECK_THROW(CallRPC("walletpassphrase pq-timer-pass 60"), std::runtime_error);
+    BOOST_CHECK(pwalletMain->IsLocked());
+    BOOST_CHECK_EQUAL(nWalletUnlockTime, 0);
+
+    // 2. With a timer interface registered, arming the timer happens before
+    //    RescanForPqWatchKeys(); if the rescan throws (e.g. unreadable block on disk),
+    //    walletpassphrase still re-locks the wallet and resets nWalletUnlockTime.
+    struct DummyTimer : public RPCTimerBase {};
+    struct RecordingTimerInterface : public RPCTimerInterface {
+        int armedCount = 0;
+        const char* Name() override { return "test-recording-timer"; }
+        RPCTimerBase* NewTimer(std::function<void(void)>&, int64_t) override
+        {
+            armedCount++;
+            return new DummyTimer();
+        }
+    } timerInterface;
+    struct ScopedTimerInterface {
+        RPCTimerInterface* iface;
+        explicit ScopedTimerInterface(RPCTimerInterface* i) : iface(i) { RPCRegisterTimerInterface(iface); }
+        ~ScopedTimerInterface() { RPCUnregisterTimerInterface(iface); }
+    } scopedTimer(&timerInterface);
+
+    CBlock fakeBlock;
+    fakeBlock.nTime = GetTime();
+    uint256 fakeHash = fakeBlock.GetHash();
+    CBlockIndex fakeIndex(fakeBlock);
+    fakeIndex.phashBlock = &fakeHash;
+    fakeIndex.nHeight = 0;
+    fakeIndex.nStatus = BLOCK_HAVE_DATA; // triggers ReadBlockFromDisk failure (invalid disk pos)
+    CBlockIndex* prevTip = chainActive.Tip();
+    chainActive.SetTip(&fakeIndex);
+    struct RestoreTip {
+        CBlockIndex* prev;
+        ~RestoreTip() { chainActive.SetTip(prev); }
+    } restoreTip{prevTip};
+
+    {
+        LOCK(pwalletMain->cs_wallet);
+        pwalletMain->nPqRescanHeight = 0;
+    }
+    BOOST_CHECK_THROW(CallRPC("walletpassphrase pq-timer-pass 60"), std::runtime_error);
+    BOOST_CHECK_EQUAL(timerInterface.armedCount, 1);
+    BOOST_CHECK(pwalletMain->IsLocked());
+    BOOST_CHECK_EQUAL(nWalletUnlockTime, 0);
+}
 
 BOOST_AUTO_TEST_SUITE_END()

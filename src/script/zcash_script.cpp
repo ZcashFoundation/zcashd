@@ -133,15 +133,19 @@ int zcash_script_verify_precomputed(
     if (nIn >= preTx->tx.vin.size())
         return set_error(err, zcash_script_ERR_TX_INDEX);
 
-    // Regardless of the verification result, the tx did not error.
-    set_error(err, zcash_script_ERR_OK);
-    return VerifyScript(
-        preTx->tx.vin[nIn].scriptSig,
-        CScript(scriptPubKey, scriptPubKey + scriptPubKeyLen),
-        flags,
-        TransactionSignatureChecker(&preTx->tx, preTx->txdata, nIn, amount),
-        consensusBranchId,
-        NULL);
+    try {
+        // Regardless of the verification result, the tx did not error.
+        set_error(err, zcash_script_ERR_OK);
+        return VerifyScript(
+            preTx->tx.vin[nIn].scriptSig,
+            CScript(scriptPubKey, scriptPubKey + scriptPubKeyLen),
+            flags,
+            TransactionSignatureChecker(&preTx->tx, preTx->txdata, nIn, amount),
+            consensusBranchId,
+            NULL);
+    } catch (const std::exception&) {
+        return set_error(err, zcash_script_ERR_VERIFY_SCRIPT);
+    }
 }
 
 int zcash_script_verify(

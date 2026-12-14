@@ -10,6 +10,8 @@
 
 #include <optional>
 
+extern bool AccumulateChainPoolValues(CBlockIndex *pindex);
+
 extern bool SetChainPoolValues(
     const CChainParams& chainparams,
     const CBlock &block,
@@ -449,6 +451,8 @@ TEST(Validation, SetChainPoolValuesAccumulatesWhenParentIsPopulated) {
     { SCOPED_TRACE("genesis sapling"); ExpectAmount(0, fakeIndex1.nChainSaplingValue); }
     { SCOPED_TRACE("genesis orchard"); ExpectAmount(0, fakeIndex1.nChainOrchardValue); }
     { SCOPED_TRACE("genesis lockbox"); ExpectAmount(0, fakeIndex1.nChainLockboxValue); }
+    { SCOPED_TRACE("genesis fdldf delta"); EXPECT_EQ(0, fakeIndex1.nFdldfValue); }
+    { SCOPED_TRACE("genesis fdldf"); ExpectAmount(0, fakeIndex1.nChainFdldfValue); }
 
     // Call SetChainPoolValues on the child. With the eager accumulation,
     // the child's chain pool values should be populated immediately, without
@@ -462,6 +466,8 @@ TEST(Validation, SetChainPoolValuesAccumulatesWhenParentIsPopulated) {
     { SCOPED_TRACE("child sapling"); ExpectAmount(0, fakeIndex2.nChainSaplingValue); }
     { SCOPED_TRACE("child orchard"); ExpectAmount(0, fakeIndex2.nChainOrchardValue); }
     { SCOPED_TRACE("child lockbox"); ExpectAmount(0, fakeIndex2.nChainLockboxValue); }
+    { SCOPED_TRACE("child fdldf delta"); EXPECT_EQ(0, fakeIndex2.nFdldfValue); }
+    { SCOPED_TRACE("child fdldf"); ExpectAmount(0, fakeIndex2.nChainFdldfValue); }
 
     // Clean up: ensure that the fake CBlockIndex objects aren't still
     // referenced by mapBlocksUnlinked (fakeIndex2 was never inserted, but
@@ -524,6 +530,12 @@ TEST(Validation, ReceivedBlockTransactions) {
     { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nLockboxValue); }
     EXPECT_FALSE(fakeIndex2.nChainLockboxValue.has_value());
 
+    // FDLDF lockbox pool values should not be set
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex1.nFdldfValue); }
+    EXPECT_FALSE(fakeIndex1.nChainFdldfValue.has_value());
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nFdldfValue); }
+    EXPECT_FALSE(fakeIndex2.nChainFdldfValue.has_value());
+
     // Mark the second block's transactions as received first
     CValidationState state;
     {
@@ -561,6 +573,12 @@ TEST(Validation, ReceivedBlockTransactions) {
     { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nLockboxValue); }
     EXPECT_FALSE(fakeIndex2.nChainLockboxValue.has_value());
 
+    // Same for the FDLDF lockbox
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex1.nFdldfValue); }
+    EXPECT_FALSE(fakeIndex1.nChainFdldfValue.has_value());
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nFdldfValue); }
+    EXPECT_FALSE(fakeIndex2.nChainFdldfValue.has_value());
+
     // Now mark the first block's transactions as received
     {
         // Taking cs_main is required even when working on a fake index.
@@ -594,6 +612,12 @@ TEST(Validation, ReceivedBlockTransactions) {
     { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex1.nChainLockboxValue); }
     { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nLockboxValue); }
     { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nChainLockboxValue); }
+
+    // FDLDF lockbox pool values should now be set for both blocks
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex1.nFdldfValue); }
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex1.nChainFdldfValue); }
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nFdldfValue); }
+    { SCOPED_TRACE("ExpectAmount"); ExpectAmount(0, fakeIndex2.nChainFdldfValue); }
 
     // Ensure that the fake CBlockIndex objects aren't still referenced by mapBlocksUnlinked.
     // (In practice, we only have &fakeIndex1 as a key pointing to &fakeIndex2 after the
@@ -632,6 +656,7 @@ TEST(Validation, FallbackChainSupplyCheckpoint) {
     EXPECT_FALSE(beforeCheckpoint.nChainOrchardValue.has_value());
     EXPECT_FALSE(beforeCheckpoint.nChainIronwoodValue.has_value());
     EXPECT_FALSE(beforeCheckpoint.nChainLockboxValue.has_value());
+    EXPECT_FALSE(beforeCheckpoint.nChainFdldfValue.has_value());
 
     // At the checkpoint height with the correct hash, values are injected.
     CBlockIndex atCheckpoint(header);
@@ -646,6 +671,7 @@ TEST(Validation, FallbackChainSupplyCheckpoint) {
     EXPECT_FALSE(atCheckpoint.nChainOrchardValue.has_value());
     EXPECT_FALSE(atCheckpoint.nChainIronwoodValue.has_value());
     EXPECT_FALSE(atCheckpoint.nChainLockboxValue.has_value());
+    EXPECT_FALSE(atCheckpoint.nChainFdldfValue.has_value());
 
     FallbackChainSupplyCheckpoint(&atCheckpoint, chainparams);
 
@@ -663,6 +689,8 @@ TEST(Validation, FallbackChainSupplyCheckpoint) {
     EXPECT_EQ(atCheckpoint.nChainIronwoodValue.value(), cpIronwoodValue);
     ASSERT_TRUE(atCheckpoint.nChainLockboxValue.has_value());
     EXPECT_EQ(atCheckpoint.nChainLockboxValue.value(), cpLockboxValue);
+    ASSERT_TRUE(atCheckpoint.nChainFdldfValue.has_value());
+    EXPECT_EQ(atCheckpoint.nChainFdldfValue.value(), 0);
 
     // If values are already set correctly, the fallback should succeed
     // and not overwrite them.
@@ -674,6 +702,7 @@ TEST(Validation, FallbackChainSupplyCheckpoint) {
     EXPECT_EQ(atCheckpoint.nChainOrchardValue.value(), cpOrchardValue);
     EXPECT_EQ(atCheckpoint.nChainIronwoodValue.value(), cpIronwoodValue);
     EXPECT_EQ(atCheckpoint.nChainLockboxValue.value(), cpLockboxValue);
+    EXPECT_EQ(atCheckpoint.nChainFdldfValue.value(), 0);
 
     // If values are set but WRONG, the fallback should return false
     // (indicating corruption).
@@ -701,6 +730,20 @@ TEST(Validation, FallbackChainSupplyCheckpoint) {
     wrongSaplingValue.nChainSaplingValue = 99999;
     EXPECT_FALSE(FallbackChainSupplyCheckpoint(&wrongSaplingValue, chainparams));
     EXPECT_EQ(wrongSaplingValue.nChainSaplingValue.value(), 99999);
+
+    CBlockIndex wrongFdldfValue(header);
+    wrongFdldfValue.nHeight = cpHeight;
+    wrongFdldfValue.phashBlock = &cpHash;
+    wrongFdldfValue.nChainTotalSupply = cpTotalSupply;
+    wrongFdldfValue.nChainTransparentValue = cpTransparentValue;
+    wrongFdldfValue.nChainSproutValue = cpSproutValue;
+    wrongFdldfValue.nChainSaplingValue = cpSaplingValue;
+    wrongFdldfValue.nChainOrchardValue = cpOrchardValue;
+    wrongFdldfValue.nChainIronwoodValue = cpIronwoodValue;
+    wrongFdldfValue.nChainLockboxValue = cpLockboxValue;
+    wrongFdldfValue.nChainFdldfValue = 1;
+    EXPECT_FALSE(FallbackChainSupplyCheckpoint(&wrongFdldfValue, chainparams));
+    EXPECT_EQ(wrongFdldfValue.nChainFdldfValue.value(), 1);
 
     // After the checkpoint, values accumulate from the injected base.
 
@@ -740,6 +783,7 @@ TEST(Validation, FallbackChainSupplyCheckpoint) {
     afterCheckpoint.nChainOrchardValue = std::nullopt;
     afterCheckpoint.nChainIronwoodValue = std::nullopt;
     afterCheckpoint.nChainLockboxValue = std::nullopt;
+    afterCheckpoint.nChainFdldfValue = std::nullopt;
     FallbackChainSupplyCheckpoint(&afterCheckpoint, chainparams);
     EXPECT_FALSE(afterCheckpoint.nChainTotalSupply.has_value());
     EXPECT_FALSE(afterCheckpoint.nChainTransparentValue.has_value());
@@ -748,6 +792,49 @@ TEST(Validation, FallbackChainSupplyCheckpoint) {
     EXPECT_FALSE(afterCheckpoint.nChainOrchardValue.has_value());
     EXPECT_FALSE(afterCheckpoint.nChainIronwoodValue.has_value());
     EXPECT_FALSE(afterCheckpoint.nChainLockboxValue.has_value());
+    EXPECT_FALSE(afterCheckpoint.nChainFdldfValue.has_value());
+}
+
+TEST(Validation, AccumulateChainPoolValuesRejectsNegativeFdldf) {
+    CBlockHeader header;
+
+    // Genesis branch (pprev == nullptr) must reject out-of-range nFdldfValue.
+    CBlockIndex genesis(header);
+    genesis.nHeight = 0;
+    genesis.nSproutValue = 0;
+    genesis.nFdldfValue = -1;
+    EXPECT_FALSE(AccumulateChainPoolValues(&genesis));
+
+    genesis.nFdldfValue = MAX_MONEY + 1;
+    EXPECT_FALSE(AccumulateChainPoolValues(&genesis));
+
+    genesis.nFdldfValue = 1000;
+    ASSERT_TRUE(AccumulateChainPoolValues(&genesis));
+    ExpectAmount(1000, genesis.nChainFdldfValue);
+
+    // Non-genesis branch must reject negative or > MAX_MONEY nFdldfValue.
+    CBlockIndex child(header);
+    child.nHeight = 1;
+    child.pprev = &genesis;
+    child.nSproutValue = 0;
+    child.nFdldfValue = -1;
+    EXPECT_FALSE(AccumulateChainPoolValues(&child));
+
+    child.nFdldfValue = MAX_MONEY + 1;
+    EXPECT_FALSE(AccumulateChainPoolValues(&child));
+
+    child.nFdldfValue = 250;
+    ASSERT_TRUE(AccumulateChainPoolValues(&child));
+    ExpectAmount(1250, child.nChainFdldfValue);
+
+    // Even when parent nChainFdldfValue is nullopt, negative nFdldfValue must fail.
+    genesis.nChainFdldfValue = std::nullopt;
+    child.nFdldfValue = -1;
+    EXPECT_FALSE(AccumulateChainPoolValues(&child));
+
+    child.nFdldfValue = 0;
+    ASSERT_TRUE(AccumulateChainPoolValues(&child));
+    EXPECT_FALSE(child.nChainFdldfValue.has_value());
 }
 
 // Unit test for GHSA-78pp-mc9g-g4mw: a block whose aggregate per-pool value

@@ -11,6 +11,7 @@
 #include <amount.h>
 
 #include <rust/bridge.h>
+#include <rust/ffi_guard.h>
 #include <rust/orchard/wallet.h>
 #include "zcash/address/orchard.hpp"
 
@@ -35,6 +36,8 @@ private:
     friend class orchard::UnauthorizedBundle;
 public:
     OrchardBundle() : inner(orchard_bundle::none()) {}
+
+    explicit OrchardBundle(rust::Box<orchard_bundle::Bundle>&& bundle) : inner(std::move(bundle)) {}
 
     OrchardBundle(OrchardBundle&& bundle) : inner(std::move(bundle.inner)) {}
 
@@ -69,6 +72,11 @@ public:
     void Serialize(Stream& s, orchard::BundleFormat format) const {
         try {
             inner->serialize(*ToRustStream(s), format);
+        } catch (const rust::Error& e) {
+            if (IsRustPanic(e)) {
+                throw RustPanicError(e.what());
+            }
+            throw std::ios_base::failure(e.what());
         } catch (const std::exception& e) {
             throw std::ios_base::failure(e.what());
         }
@@ -78,6 +86,11 @@ public:
     void Unserialize(Stream& s, uint32_t consensusBranchId, orchard::BundleFormat format) {
         try {
             inner = orchard_bundle::parse(*ToRustStream(s), consensusBranchId, format);
+        } catch (const rust::Error& e) {
+            if (IsRustPanic(e)) {
+                throw RustPanicError(e.what());
+            }
+            throw std::ios_base::failure(e.what());
         } catch (const std::exception& e) {
             throw std::ios_base::failure(e.what());
         }
@@ -101,6 +114,22 @@ public:
         const uint256& sighash
     ) const {
         batch.add_bundle(inner->box_clone(), sighash.GetRawBytes());
+    }
+
+    /// Queues the authorization of this bundle of a v7 transaction for validation. Each
+    /// signature is checked against its own ZIP 248 digest, which `precomputed` holds.
+    /// `pool` names this bundle: the Orchard or the Ironwood bundle.
+    ///
+    /// Throws `rust::Error` if `precomputed` lacks the digests of a present bundle; that
+    /// is a local failure, not an invalid bundle.
+    ///
+    /// `precomputed` must be for the transaction this bundle is within.
+    void QueueAuthValidationV7(
+        orchard::BatchValidator& batch,
+        const v7::Precomputed& precomputed,
+        orchard::OrchardValuePool pool
+    ) const {
+        batch.add_bundle_digests(inner->box_clone(), precomputed, pool);
     }
 
     const size_t GetNumActions() const {

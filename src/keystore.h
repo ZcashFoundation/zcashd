@@ -139,6 +139,18 @@ public:
         const libzcash::diversifier_index_t& diversifierIndex,
         const libzcash::UnifiedAddress& ua) = 0;
 
+    /**
+     * Associate an internal (change) transparent P2PKH address with the UFVK
+     * from which it was derived, without adding it to the external UA receiver
+     * maps used by `GetUFVKMetadataForReceiver` / `GetUFVKIdForAddress`.
+     */
+    virtual bool AddInternalTransparentAddressForUFVK(
+        const libzcash::UFVKId& keyId,
+        const CKeyID& addr) = 0;
+
+    virtual std::optional<libzcash::UFVKId> GetUFVKIdForInternalTransparentAddress(
+        const CKeyID& addr) const = 0;
+
     virtual std::optional<libzcash::ZcashdUnifiedFullViewingKey> GetUnifiedFullViewingKey(
             const libzcash::UFVKId& keyId) const = 0;
 
@@ -203,7 +215,9 @@ protected:
 
     // Unified key support
     std::map<CKeyID, std::pair<libzcash::UFVKId, libzcash::diversifier_index_t>> mapP2PKHUnified;
+    std::map<CKeyID, libzcash::UFVKId> mapP2PKHUnifiedInternal;
     std::map<CScriptID, std::pair<libzcash::UFVKId, libzcash::diversifier_index_t>> mapP2SHUnified;
+    std::map<libzcash::PqTransparentReceiver, std::pair<libzcash::UFVKId, libzcash::diversifier_index_t>> mapPqUnified;
     std::map<libzcash::SaplingIncomingViewingKey, libzcash::UFVKId> mapSaplingKeyUnified;
     std::map<libzcash::OrchardIncomingViewingKey, libzcash::UFVKId> mapOrchardKeyUnified;
     std::map<libzcash::UFVKId, libzcash::ZcashdUnifiedFullViewingKey> mapUnifiedFullViewingKeys;
@@ -391,6 +405,13 @@ public:
         const libzcash::diversifier_index_t& diversifierIndex,
         const libzcash::UnifiedAddress& ua);
 
+    virtual bool AddInternalTransparentAddressForUFVK(
+        const libzcash::UFVKId& keyId,
+        const CKeyID& addr);
+
+    virtual std::optional<libzcash::UFVKId> GetUFVKIdForInternalTransparentAddress(
+        const CKeyID& addr) const;
+
     virtual std::optional<libzcash::ZcashdUnifiedFullViewingKey> GetUnifiedFullViewingKey(
             const libzcash::UFVKId& keyId) const;
 
@@ -442,6 +463,7 @@ public:
     std::optional<AddressUFVKMetadata> operator()(const libzcash::SaplingPaymentAddress& saplingAddr) const;
     std::optional<AddressUFVKMetadata> operator()(const CScriptID& scriptId) const;
     std::optional<AddressUFVKMetadata> operator()(const CKeyID& keyId) const;
+    std::optional<AddressUFVKMetadata> operator()(const libzcash::PqTransparentReceiver& pq) const;
     std::optional<AddressUFVKMetadata> operator()(const libzcash::UnknownReceiver& receiver) const;
 };
 

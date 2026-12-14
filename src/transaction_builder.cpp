@@ -65,15 +65,18 @@ Builder::Builder(
         bundle_version.protocol_version == orchard::ProtocolVersion::V3;
 
     inner.reset(orchard_builder_new(coinbase, bundle_version, flags, anchor.IsNull() ? nullptr : anchor.begin()));
+    if (!inner) {
+        throw std::runtime_error("Failed to create Orchard builder: Orchard proving requires NU6.3");
+    }
 }
 
 ProtocolVersion ProtocolVersionForHeight(const CChainParams& chainparams, int nHeight)
 {
-    // Before NU6.2 on test networks, use the historical insecure revision so that
-    // tests can reconstruct pre-NU6.2 Orchard history. Mainnet always proves against
-    // a sound circuit: the emergency Orchard-disabling soft fork activated there long
-    // ago, and this makes the behaviour easier to reason about during sync or when
-    // eclipsed.
+    // Before NU6.2 on test networks, the historical insecure revision applies. Mainnet
+    // never uses it: the emergency Orchard-disabling soft fork activated there long ago,
+    // and this makes the behaviour easier to reason about during sync or when eclipsed.
+    // Common proves only `V3` (Common #553), so `orchard::Builder` refuses the earlier
+    // versions.
     if (chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU6_3)) {
         return ProtocolVersion::V3;
     }
@@ -245,7 +248,8 @@ TransactionBuilder::TransactionBuilder(
     uint256 saplingAnchor,
     const CKeyStore* keystore,
     const CCoinsViewCache* coinsView,
-    CCriticalSection* cs_coinsView) :
+    CCriticalSection* cs_coinsView,
+    orchard::OrchardValuePool pool) :
     consensusParams(params.GetConsensus()),
     nHeight(nHeight),
     keystore(keystore),
@@ -259,11 +263,22 @@ TransactionBuilder::TransactionBuilder(
             consensusParams, nHeight,
             !orchardAnchor.has_value() && nPreferredTxVersion < ZIP225_MIN_TX_VERSION);
 
-    // Ignore the Orchard anchor if we can't use it yet.
-    if (orchardAnchor.has_value() && mtx.nVersion >= ZIP225_MIN_TX_VERSION) {
+    if (pool == orchard::OrchardValuePool::Ironwood) {
+        if (!orchardAnchor || !consensusParams.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU6_3)) {
+            throw std::invalid_argument("Ironwood requires an anchor and active NU6.3 rules");
+        }
+        mtx.nVersion = V6_TX_VERSION;
+        mtx.nVersionGroupId = V6_VERSION_GROUP_ID;
+    }
+
+    // Ignore the Orchard anchor if we can't use it yet. Common proves Orchard only with
+    // the NU6.3 circuit (Common #553), so this builder cannot build Orchard bundles
+    // before NU6.3.
+    if (orchardAnchor.has_value() && mtx.nVersion >= ZIP225_MIN_TX_VERSION &&
+        consensusParams.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU6_3)) {
         orchardBuilder = orchard::Builder(
             false,
-            {orchard::OrchardValuePool::Orchard, orchard::ProtocolVersionForHeight(params, nHeight)},
+            {pool, orchard::ProtocolVersionForHeight(params, nHeight)},
             orchardAnchor.value());
     }
 }
@@ -306,6 +321,8 @@ bool TransactionBuilder::AddOrchardSpend(
             throw std::runtime_error("TransactionBuilder cannot spend Orchard notes in a Sprout transaction");
         } else if (mtx.nVersion < ZIP225_MIN_TX_VERSION) {
             throw std::runtime_error("TransactionBuilder cannot spend Orchard notes before NU5 activation");
+        } else if (!consensusParams.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU6_3)) {
+            throw std::runtime_error("TransactionBuilder cannot spend Orchard notes before NU6.3 activation");
         } else {
             throw std::runtime_error("TransactionBuilder cannot spend Orchard notes without Orchard anchor");
         }
@@ -336,6 +353,8 @@ bool TransactionBuilder::AddOrchardOutput(
             throw std::runtime_error("TransactionBuilder cannot add Orchard output to Sprout transaction");
         } else if (mtx.nVersion < ZIP225_MIN_TX_VERSION) {
             throw std::runtime_error("TransactionBuilder cannot add Orchard output before NU5 activation");
+        } else if (!consensusParams.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU6_3)) {
+            throw std::runtime_error("TransactionBuilder cannot add Orchard output before NU6.3 activation");
         } else {
             throw std::runtime_error("TransactionBuilder cannot add Orchard output without Orchard anchor");
         }
@@ -475,6 +494,10 @@ void TransactionBuilder::SendChangeTo(
         },
         [&](const libzcash::OrchardRawAddress& changeDest) {
             orchardChangeAddr = std::make_pair(ovk, changeDest);
+        },
+        [&](const libzcash::PqTransparentReceiver& changeDest) {
+            // PQ outputs exist only in v7, which Common's builder makes (im-wallet-4).
+            throw std::invalid_argument("TransactionBuilder cannot send change to a PQ receiver");
         }
     });
 }
@@ -624,7 +647,8 @@ TransactionBuilderResult TransactionBuilder::Build()
         auto authorizedBundle = orchardBundle.value().ProveAndSign(
             orchardSpendingKeys, dataToBeSigned);
         if (authorizedBundle.has_value()) {
-            mtx.orchardBundle = authorizedBundle.value();
+            auto& destination = mtx.nVersion == V6_TX_VERSION ? mtx.ironwoodBundle : mtx.orchardBundle;
+            destination = authorizedBundle.value();
         } else {
             return TransactionBuilderResult("Failed to create Orchard proof or signatures");
         }

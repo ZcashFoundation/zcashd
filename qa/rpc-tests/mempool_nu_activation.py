@@ -76,9 +76,9 @@ class MempoolUpgradeActivationTest(BitcoinTestFramework):
 
         # Mempool checks for activation of upgrade Y at height H on base X
         def nu_activation_checks():
-            # Start at block H - 5. After this, the mempool expects block H - 4, which is
-            # the last height at which we can create transactions for X blocks (due to the
-            # expiring-soon restrictions).
+            # Start at block H - 5. As in Zakura, the mempool checks each transaction for the
+            # next block only: it accepts X transactions until the tip is H - 2, and drops
+            # them when the tip reaches H - 1, whose next block is the first Y block.
 
             # Mempool should be empty.
             assert_equal(set(self.nodes[0].getrawmempool()), set())

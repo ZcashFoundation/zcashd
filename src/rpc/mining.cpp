@@ -31,8 +31,11 @@
 #include "wallet/wallet.h"
 #endif
 
+#include <algorithm>
 #include <stdint.h>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include <boost/assign/list_of.hpp>
 #include <boost/shared_ptr.hpp>
@@ -745,11 +748,12 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
         entry.pushKV("hash", txHash.GetHex());
         entry.pushKV("authdigest", tx.GetAuthDigest().GetHex());
 
+        // A PQ input depends on its parent as a legacy input does.
         UniValue deps(UniValue::VARR);
-        for (const CTxIn &in : tx.vin)
+        for (const COutPoint& prevout : tx.GetAllPrevouts())
         {
-            if (setTxIndex.count(in.prevout.hash))
-                deps.push_back(setTxIndex[in.prevout.hash]);
+            if (setTxIndex.count(prevout.hash))
+                deps.push_back(setTxIndex[prevout.hash]);
         }
         entry.pushKV("depends", deps);
 
@@ -960,6 +964,20 @@ UniValue getblocksubsidy(const UniValue& params, bool fHelp)
 
     const Consensus::Params& consensus = Params().GetConsensus();
     CAmount nBlockSubsidy = consensus.GetBlockSubsidy(nHeight);
+
+    // ZIP 237: once reissuance is active, the block subsidy also includes part of the NSM
+    // value balance after the parent block, so (as in Zakura) the parent must be in the
+    // active chain. Funding streams take their shares of the whole subsidy, as in ConnectBlock.
+    if (consensus.IsNSMReissuanceActive(nHeight)) {
+        const CBlockIndex* parent = chainActive[nHeight - 1];
+        if (parent == nullptr || !parent->nChainNSMValueBalance.has_value()) {
+            throw JSONRPCError(RPC_MISC_ERROR,
+                "The NSM reissuance subsidy needs the parent block, which is not in the active chain; "
+                "heights can be at most one block above the chain tip");
+        }
+        nBlockSubsidy += consensus.AdditionalBlockSubsidy(nHeight, parent->nChainNSMValueBalance.value());
+    }
+
     CAmount nFoundersReward = 0;
     CAmount nFundingStreamsTotal = 0;
     CAmount nLockboxTotal = 0;
@@ -969,7 +987,7 @@ UniValue getblocksubsidy(const UniValue& params, bool fHelp)
     if (canopyActive) {
         KeyIO keyIO(Params());
         UniValue fundingstreams(UniValue::VARR);
-        UniValue lockboxstreams(UniValue::VARR);
+        std::vector<std::pair<uint32_t, UniValue>> lockboxEntries;
         auto fsinfos = consensus.GetActiveFundingStreams(nHeight);
         for (int idx = 0; idx < fsinfos.size(); idx++) {
             const auto& fsinfo = fsinfos[idx].first;
@@ -1003,7 +1021,7 @@ UniValue getblocksubsidy(const UniValue& params, bool fHelp)
                 },
                 [&](const Consensus::Lockbox& lockbox) {
                     // No address is provided for lockbox streams
-                    lockboxstreams.push_back(fsobj);
+                    lockboxEntries.emplace_back(lockbox.Id(), fsobj);
                     nLockboxTotal += nStreamAmount;
                 }
             });
@@ -1012,28 +1030,22 @@ UniValue getblocksubsidy(const UniValue& params, bool fHelp)
         if (fundingstreams.size() > 0) {
             result.pushKV("fundingstreams", fundingstreams);
         }
-        if (lockboxstreams.size() > 0) {
+        if (!lockboxEntries.empty()) {
+            // Order lockbox streams by ZIP 248 lockboxId (preserving stream order on ties).
+            std::stable_sort(
+                lockboxEntries.begin(),
+                lockboxEntries.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+            UniValue lockboxstreams(UniValue::VARR);
+            for (const auto& entry : lockboxEntries) {
+                lockboxstreams.push_back(entry.second);
+            }
             result.pushKV("lockboxstreams", lockboxstreams);
         }
     } else if (nHeight > 0 && nHeight <= consensus.GetLastFoundersRewardBlockHeight(nHeight)) {
         nFoundersReward = nBlockSubsidy/5;
     }
     CAmount nMinerReward = nBlockSubsidy - nFoundersReward - nFundingStreamsTotal - nLockboxTotal;
-
-    // ZIP 237: once reissuance is active, the miner is also paid part of the NSM value
-    // balance after the parent block, so (as in Zakura) the parent must be in the active chain.
-    if (consensus.IsNSMReissuanceActive(nHeight)) {
-        const CBlockIndex* parent = chainActive[nHeight - 1];
-        if (parent == nullptr || !parent->nChainNSMValueBalance.has_value()) {
-            throw JSONRPCError(RPC_MISC_ERROR,
-                "The NSM reissuance subsidy needs the parent block, which is not in the active chain; "
-                "heights can be at most one block above the chain tip");
-        }
-        const CAmount nAdditionalSubsidy =
-            consensus.AdditionalBlockSubsidy(nHeight, parent->nChainNSMValueBalance.value());
-        nMinerReward += nAdditionalSubsidy;
-        nBlockSubsidy += nAdditionalSubsidy;
-    }
 
     result.pushKV("miner", ValueFromAmount(nMinerReward));
     result.pushKV("founders", ValueFromAmount(nFoundersReward));

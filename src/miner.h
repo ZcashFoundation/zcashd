@@ -105,11 +105,12 @@ CMutableTransaction CreateCoinbaseTransaction(
     const CChainParams& chainparams, CAmount nFees, CAmount additionalSubsidy, const MinerAddress& minerAddress, int nHeight);
 
 /**
- * The part of the block subsidy at nHeight that the coinbase pays its miner: what is left after
- * the funding streams (including the lockbox) or the founders' reward, before fees and ZIP 237
- * reissuance.
+ * The part of the block subsidy at nHeight, with the ZIP 237 additionalSubsidy, that the
+ * coinbase pays its miner: what is left after the funding streams (including the lockboxes)
+ * or the founders' reward, before fees. The funding streams take their shares of the subsidy
+ * with additionalSubsidy, as Zakura's `miner_subsidy` does.
  */
-CAmount MinerSubsidy(const CChainParams& chainparams, int nHeight);
+CAmount MinerSubsidy(const CChainParams& chainparams, int nHeight, CAmount additionalSubsidy = 0);
 
 /**
  * The number of Sapling outputs in the coinbase that CreateCoinbaseTransaction builds for

@@ -12,7 +12,7 @@ use zcash_note_encryption::{
 use zcash_primitives::transaction::components::sapling as sapling_serialization;
 use zcash_protocol::consensus::BlockHeight;
 
-use crate::{bridge::ffi::SaplingShieldedOutput, params::Network};
+use crate::{bridge::ffi::SaplingShieldedOutput, ffi_guard::guard_result, params::Network};
 
 /// Trial decryption of the full note plaintext by the recipient.
 ///
@@ -55,6 +55,17 @@ pub(crate) fn try_sapling_note_decryption(
 ///
 /// [decryptovk]: https://zips.z.cash/protocol/protocol.pdf#decryptovk
 pub(crate) fn try_sapling_output_recovery(
+    network: &Network,
+    height: u32,
+    ovk: [u8; 32],
+    output: SaplingShieldedOutput,
+) -> Result<Box<DecryptedSaplingOutput>, String> {
+    guard_result("wallet::try_sapling_output_recovery", || {
+        try_sapling_output_recovery_inner(network, height, ovk, output)
+    })
+}
+
+fn try_sapling_output_recovery_inner(
     network: &Network,
     height: u32,
     ovk: [u8; 32],

@@ -8,7 +8,9 @@
 #include "rpc/protocol.h"
 #include "transaction_builder.h"
 #include "gtest/test_transaction_builder.h"
+#include "core_io.h"
 #include "gtest/utils.h"
+#include "gtest/data/tx-orchard-pre-nu6.3.h"
 #include "util/test.h"
 #include "zcash/Address.hpp"
 #include "zcash/address/mnemonic.h"
@@ -245,18 +247,16 @@ TEST(TransactionBuilder, TransparentToOrchard)
 
     auto orchardAnchor = uint256();
 
-    // Create a shielding transaction from transparent to Orchard
-    // 0.00005 t-ZEC in, 0.00004 z-ZEC out, default fee
+    // Common proves Orchard only with the NU6.3 circuit (zakura-core/common #553), so
+    // the builder refuses Orchard outputs before NU6.3.
     auto builder = TransactionBuilder(Params(), 1, orchardAnchor, SaplingMerkleTree::empty_root(), &keystore);
     builder.AddTransparentInput(COutPoint(uint256S("1234"), 0), scriptPubKey, 5000);
-    EXPECT_TRUE(builder.AddOrchardOutput(std::nullopt, recipient, 4000, std::nullopt));
-    auto maybeTx = builder.Build();
-    EXPECT_TRUE(maybeTx.IsTx());
-    if (maybeTx.IsError()) {
-        std::cerr << "Failed to build transaction: " << maybeTx.GetError() << std::endl;
-        GTEST_FAIL();
-    }
-    auto tx = maybeTx.GetTxOrThrow();
+    EXPECT_THROW(builder.AddOrchardOutput(std::nullopt, recipient, 4000, std::nullopt), std::runtime_error);
+
+    // A stored NU5 shielding transaction from transparent to Orchard:
+    // 0.00005 t-ZEC in, 0.00004 z-ZEC out, default fee.
+    CTransaction tx;
+    ASSERT_NO_THROW(DecodeHexTx(tx, txdataTransparentToOrchardNU5));
 
     EXPECT_EQ(tx.vin.size(), 1);
     EXPECT_EQ(tx.vout.size(), 0);
@@ -318,32 +318,11 @@ TEST(TransactionBuilder, RejectsTransparentToOrchardIfDisabled)
     auto consensusParams = RegtestActivateNU6point1(
         false, Consensus::NetworkUpgrade::ALWAYS_ACTIVE, orchardDisabledHeight);
 
-    CBasicKeyStore keystore;
-    CKey tsk = AddTestCKeyToKeyStore(keystore);
-    auto scriptPubKey = GetScriptForDestination(tsk.GetPubKey().GetID());
-
-    auto coinType = Params().BIP44CoinType();
-    auto seed = MnemonicSeed::Random(coinType);
-    auto sk = libzcash::OrchardSpendingKey::ForAccount(seed, coinType, 0);
-    auto fvk = sk.ToFullViewingKey();
-    auto ivk = fvk.ToIncomingViewingKey();
-    libzcash::diversifier_index_t j(0);
-    auto recipient = ivk.Address(j);
-
-    auto orchardAnchor = uint256();
-
-    // Create a shielding transaction from transparent to Orchard
-    // 0.00005 t-ZEC in, 0.00004 z-ZEC out, default fee
-    auto builder = TransactionBuilder(Params(), 1, orchardAnchor, SaplingMerkleTree::empty_root(), &keystore);
-    builder.AddTransparentInput(COutPoint(uint256S("1234"), 0), scriptPubKey, 5000);
-    EXPECT_TRUE(builder.AddOrchardOutput(std::nullopt, recipient, 4000, std::nullopt));
-    auto maybeTx = builder.Build();
-    EXPECT_TRUE(maybeTx.IsTx());
-    if (maybeTx.IsError()) {
-        std::cerr << "Failed to build transaction: " << maybeTx.GetError() << std::endl;
-        GTEST_FAIL();
-    }
-    auto tx = maybeTx.GetTxOrThrow();
+    // A stored NU6.1 shielding transaction from transparent to Orchard:
+    // 0.00005 t-ZEC in, 0.00004 z-ZEC out, default fee. The transaction is a fixture,
+    // because Common proves Orchard only with the NU6.3 circuit (zakura-core/common #553).
+    CTransaction tx;
+    ASSERT_NO_THROW(DecodeHexTx(tx, txdataTransparentToOrchardNU6point1));
 
     EXPECT_EQ(tx.vin.size(), 1);
     EXPECT_EQ(tx.vout.size(), 0);

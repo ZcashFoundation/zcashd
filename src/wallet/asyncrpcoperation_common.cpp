@@ -56,6 +56,11 @@ void ThrowInputSelectionError(
                     throw JSONRPCError(
                         RPC_INVALID_PARAMETER,
                         "Sending funds into the Sprout pool is no longer supported.");
+                case AddressResolutionError::ExpiringAddressNotSupported:
+                    throw JSONRPCError(
+                        RPC_INVALID_PARAMETER,
+                        "The recipient Unified Address carries an address expiry, which this "
+                        "wallet does not support yet.");
                 case AddressResolutionError::TransparentRecipientNotAllowed:
                     throw JSONRPCError(
                         RPC_INVALID_PARAMETER,
@@ -193,7 +198,7 @@ void ThrowInputSelectionError(
                     "https://zips.z.cash/zip-0317#recommended-algorithm-for-block-template-construction), "
                     "and it likely indicates a mistake in setting the fee.",
                     FormatMoney(err.fixedFee),
-                    WEIGHT_RATIO_CAP,
+                    EXPLICIT_FEE_RATIO_CAP,
                     FormatMoney(err.conventionalFee)));
         },
         [](const MaxFeeError& err) {
@@ -230,8 +235,10 @@ void ThrowInputSelectionError(
                     err.maxNotes,
                     err.orchardNotes));
         },
-        [](const IronwoodUnsupportedError&) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, IRONWOOD_WALLET_UNSUPPORTED);
+        [](const IronwoodUnsupportedError& err) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, err == IronwoodUnsupportedError::HistoricalOrchardSpend
+                ? "Historical Orchard notes cannot be spent from NU6.3."
+                : IRONWOOD_WALLET_UNSUPPORTED);
         },
         [](const SproutUnsupportedError&) {
             throw JSONRPCError(
@@ -240,14 +247,69 @@ void ThrowInputSelectionError(
                 "transactions, the only ones that carry Sprout JoinSplits, invalid.");
         },
         [](const ExcessShieldedActionsError& err) {
+            if (err.ironwood) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
+                    "This payout requires %u Ironwood actions. From NU7 a block holds at most %u. "
+                    "Reduce the payout amount so fewer notes are needed.", err.actions, err.limit));
+            }
             throw JSONRPCError(
                 RPC_INVALID_PARAMETER,
                 strprintf(
                     "This transaction would have %u Sapling spends and outputs, but from NU7 "
                     "a block can hold at most %u (ZIP 218), so it could never be mined. Send "
                     "to fewer Sapling recipients, or first merge notes into fewer, larger ones.",
-                    err.saplingIOs,
+                    err.actions,
                     err.limit));
+        },
+        [](const Zip219SaplingOutputError&) {
+            throw JSONRPCError(
+                RPC_INVALID_PARAMETER,
+                "From NU8, ZIP 219 forbids a transaction with Sapling outputs, change included, "
+                "and inputs from outside the Sapling pool. Send to a receiver in another pool, "
+                "or spend only Sapling notes.");
+        },
+        [](const PqSendError& err) {
+            switch (err) {
+                case PqSendError::BeforeNU8:
+                    throw JSONRPCError(
+                        RPC_INVALID_PARAMETER,
+                        "A transaction with a PQ input or a PQ output needs NU8 to be active at "
+                        "the next block height.");
+                case PqSendError::UnknownScheme:
+                    throw JSONRPCError(
+                        RPC_INVALID_PARAMETER,
+                        "The recipient's PQ receiver names a signature scheme that this wallet "
+                        "does not know.");
+                case PqSendError::PaymentBelowDust:
+                    throw JSONRPCError(
+                        RPC_INVALID_PARAMETER,
+                        strprintf("A payment to a PQ receiver must be at least %d zatoshis.",
+                                  PQ_WALLET_DUST_LIMIT));
+                case PqSendError::CoinbaseToTransparent:
+                    throw JSONRPCError(
+                        RPC_INVALID_PARAMETER,
+                        "PQ coinbase coins may only be sent to shielded recipients.");
+                case PqSendError::UnsupportedPool:
+                    throw JSONRPCError(
+                        RPC_INVALID_PARAMETER,
+                        "A transaction with a PQ input or a PQ output cannot spend Sprout notes "
+                        "or Orchard notes from before NU6.3.");
+            }
+        },
+        [](const TransactionTooLargeError& err) {
+            throw JSONRPCError(
+                RPC_INVALID_PARAMETER,
+                strprintf("The transaction would be %d bytes, more than the %d bytes that the "
+                          "mempool admits. Send a smaller amount, or merge coins first.",
+                          err.size, err.limit));
+        },
+        [](const PackageLimitError& err) {
+            throw JSONRPCError(
+                RPC_WALLET_ERROR,
+                strprintf("The transaction would spend unconfirmed coins of a mempool group "
+                          "that already holds %d transactions, the most the mempool admits. "
+                          "Wait for a block, or raise minconf.",
+                          err.transactions));
         }
     });
 }

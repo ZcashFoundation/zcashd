@@ -350,7 +350,7 @@ class SoftForkDisablingOrchardTest(BitcoinTestFramework):
         # constructs txs).
         assert_raises_message(
             JSONRPCException,
-            "tx-expiring-soon",
+            "tx-overwinter-expired",
             self.nodes[0].sendrawtransaction,
             self.orchard_tx_hex)
 

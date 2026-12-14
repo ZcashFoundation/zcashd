@@ -227,6 +227,7 @@ TEST(WalletZkeysTest, WriteZkeyDirectToDb) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
 
     bool fFirstRun, fFirstRunDummy;
     CWallet dummyWallet(Params(), "wallet_direct_zkey_test.dat");
@@ -303,6 +304,7 @@ TEST(WalletZkeysTest, WriteViewingKeyDirectToDB) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
 
     bool fFirstRun, fFirstRunDummy;
     CWallet dummyWallet(Params(), "wallet-vkey.dat");
@@ -353,6 +355,7 @@ TEST(WalletZkeysTest, WriteCryptedzkeyDirectToDb) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
 
     bool fFirstRun, fFirstRunDummy;
     CWallet dummyWallet(Params(), "wallet_crypted.dat");
@@ -431,6 +434,7 @@ TEST(WalletZkeysTest, WriteCryptedSaplingZkeyDirectToDb) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
 
     bool fFirstRun, fFirstRunDummy;
     CWallet dummyWallet(Params(), "wallet_crypted_sapling.dat");

@@ -27,6 +27,7 @@
 #include "util/time.h"
 #include "util/match.h"
 #include "zcash/IncrementalMerkleTree.hpp"
+#include "zip317.h"
 #include "miner.h"
 
 #include <array>
@@ -140,8 +141,20 @@ void AsyncRPCOperation_shieldcoinbase::main() {
 }
 
 
-Remaining AsyncRPCOperation_shieldcoinbase::prepare(CWallet& wallet) {
+Remaining AsyncRPCOperation_shieldcoinbase::prepare(CWallet& wallet, bool enableIronwood) {
+    LOCK2(cs_main, wallet.cs_wallet);
     auto spendable = builder_.FindAllSpendableInputs(wallet, ztxoSelector_, COINBASE_MATURITY);
+    // The chain can connect a sweep before the wallet processes its notification.
+    auto& utxos = spendable.utxos;
+    utxos.erase(std::remove_if(utxos.begin(), utxos.end(), [](const COutput& out) {
+        const auto* coins = pcoinsTip->AccessCoins(out.tx->GetHash());
+        return !coins || !coins->IsAvailable(out.i);
+    }), utxos.end());
+    auto& pqCoins = spendable.pqCoins;
+    pqCoins.erase(std::remove_if(pqCoins.begin(), pqCoins.end(), [](const PqCoin& coin) {
+        const auto* coins = pcoinsTip->AccessCoins(coin.outpoint.hash);
+        return !coins || !coins->IsAvailable(coin.outpoint.n);
+    }), pqCoins.end());
 
     // Find unspent coinbase utxos and update estimated size
     unsigned int max_tx_size = MAX_TX_SIZE_AFTER_SAPLING;
@@ -168,7 +181,8 @@ Remaining AsyncRPCOperation_shieldcoinbase::prepare(CWallet& wallet) {
             size_t increase =
                 (std::get_if<CScriptID>(&address) != nullptr) ? CTXIN_SPEND_P2SH_SIZE : CTXIN_SPEND_P2PKH_SIZE;
 
-            if (estimatedTxSize + increase >= max_tx_size || (0 < nUTXOLimit_ && nUTXOLimit_ < utxoCounter)) {
+            if (estimatedTxSize + increase >= max_tx_size ||
+                (0 < nUTXOLimit_ && static_cast<size_t>(nUTXOLimit_) < utxoCounter)) {
                 maxedOutFlag = true;
             } else {
                 estimatedTxSize += increase;
@@ -182,7 +196,36 @@ Remaining AsyncRPCOperation_shieldcoinbase::prepare(CWallet& wallet) {
         }
     }
 
+    // Bound PQ coinbase coins by both `nUTXOLimit_` and the v7 mempool size limit
+    // (`PQ_WALLET_MAX_TX_BYTES`), accounting for any legacy inputs already chosen and
+    // the shielded output overhead already covered by `MIN_TX_COST`.
+    const size_t pqInputSize = PqSingleKeyInputSize();
+    size_t numPq = 0;
+    size_t v7EstimatedTxSize = estimatedTxSize +
+        numUtxos * ((P2PKH_STANDARD_INPUT_SIZE + 2) - CTXIN_SPEND_P2PKH_SIZE);
+    bool maxedOutPq = maxedOutFlag;
+    for (const PqCoin& coin : spendable.pqCoins) {
+        utxoCounter++;
+        if (!maxedOutPq) {
+            if (v7EstimatedTxSize + pqInputSize > PQ_WALLET_MAX_TX_BYTES ||
+                (0 < nUTXOLimit_ && static_cast<size_t>(nUTXOLimit_) < utxoCounter)) {
+                maxedOutPq = true;
+            } else {
+                v7EstimatedTxSize += pqInputSize;
+                shieldingValue += coin.value;
+                numPq++;
+            }
+        }
+
+        if (maxedOutPq) {
+            remainingValue += coin.value;
+        }
+    }
+
     spendable.LimitTransparentUtxos(numUtxos);
+    if (spendable.pqCoins.size() > numPq) {
+        spendable.pqCoins.erase(spendable.pqCoins.begin() + numPq, spendable.pqCoins.end());
+    }
 
     auto preparationResult = builder_.PrepareTransaction(
             wallet,
@@ -192,7 +235,8 @@ Remaining AsyncRPCOperation_shieldcoinbase::prepare(CWallet& wallet) {
             chainActive,
             strategy_,
             fee_,
-            nAnchorConfirmations);
+            nAnchorConfirmations,
+            enableIronwood);
 
     (void)preparationResult
         .map_error([&](const InputSelectionError& err) {
@@ -203,7 +247,7 @@ Remaining AsyncRPCOperation_shieldcoinbase::prepare(CWallet& wallet) {
             effects_ = effects;
         });
 
-    return Remaining(utxoCounter, numUtxos, remainingValue, shieldingValue);
+    return Remaining(utxoCounter, numUtxos + numPq, remainingValue, shieldingValue);
 }
 
 uint256 AsyncRPCOperation_shieldcoinbase::main_impl(CWallet& wallet) {

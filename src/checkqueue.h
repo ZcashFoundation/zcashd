@@ -7,11 +7,14 @@
 #define BITCOIN_CHECKQUEUE_H
 
 #include <algorithm>
+#include <exception>
 #include <vector>
 
 #include <boost/thread/condition_variable.hpp>
 #include <boost/thread/locks.hpp>
 #include <boost/thread/mutex.hpp>
+
+#include <rust/ffi_guard.h>
 
 #include "sync.h"
 
@@ -54,6 +57,9 @@ private:
     //! The temporary evaluation result.
     bool fAllOk;
 
+    //! First Rust panic exception captured while running checks, rethrown by Wait().
+    std::exception_ptr panicException;
+
     /**
      * Number of verifications that haven't completed yet.
      * This includes elements that are no longer queued, but still in the
@@ -75,12 +81,19 @@ private:
         vChecks.reserve(nBatchSize);
         unsigned int nNow = 0;
         bool fOk = true;
+        std::exception_ptr localException;
         do {
             {
                 boost::unique_lock<boost::mutex> lock(mutex);
                 // first do the clean-up of the previous loop run (allowing us to do it in the same critsect)
                 if (nNow) {
                     fAllOk &= fOk;
+                    if (localException) {
+                        if (!panicException) {
+                            panicException = localException;
+                        }
+                        localException = nullptr;
+                    }
                     nTodo -= nNow;
                     if (nTodo == 0 && !fMaster)
                         // We processed the last element; inform the master it can exit and return the result
@@ -94,9 +107,17 @@ private:
                     if ((fMaster || fQuit) && nTodo == 0) {
                         nTotal--;
                         bool fRet = fAllOk;
+                        std::exception_ptr ex;
                         // reset the status for new work later
-                        if (fMaster)
+                        if (fMaster) {
                             fAllOk = true;
+                            ex = panicException;
+                            panicException = nullptr;
+                        }
+                        if (ex) {
+                            lock.unlock();
+                            std::rethrow_exception(ex);
+                        }
                         // return the current status
                         return fRet;
                     }
@@ -121,9 +142,22 @@ private:
                 fOk = fAllOk;
             }
             // execute work
-            for (T& check : vChecks)
-                if (fOk)
-                    fOk = check();
+            for (T& check : vChecks) {
+                if (fOk) {
+                    try {
+                        fOk = check();
+                    } catch (const RustPanicError&) {
+                        localException = std::current_exception();
+                        fOk = false;
+                    } catch (const rust::Error& e) {
+                        if (!IsRustPanic(e)) {
+                            throw;
+                        }
+                        localException = std::current_exception();
+                        fOk = false;
+                    }
+                }
+            }
             vChecks.clear();
         } while (true);
     }
@@ -195,9 +229,8 @@ public:
     {
         if (pqueue == NULL)
             return true;
-        bool fRet = pqueue->Wait();
         fDone = true;
-        return fRet;
+        return pqueue->Wait();
     }
 
     void Add(std::vector<T>& vChecks)
@@ -208,8 +241,14 @@ public:
 
     ~CCheckQueueControl()
     {
-        if (!fDone)
-            Wait();
+        if (!fDone) {
+            try {
+                Wait();
+            } catch (...) {
+                // Destructors must not throw; draining the queue already cleared
+                // any stored worker panic exception.
+            }
+        }
         if (pqueue != NULL) {
             LEAVE_CRITICAL_SECTION(pqueue->ControlMutex);
         }

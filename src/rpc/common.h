@@ -164,7 +164,7 @@ static const CRPCConvertTable rpcCvtTable =
     { "zcbenchmark",                 {{s, o}, {o}} },
     { "z_getnewaddress",             {{}, {s}} },
     { "z_getnewaccount",             {{}, {}} },
-    { "z_getaddressforaccount",      {{o}, {o, o}} },
+    { "z_getaddressforaccount",      {{o}, {o, o, s}} },
     { "z_listaccounts",              {{}, {}} },
     { "z_listaddresses",             {{}, {o}} },
     { "z_listunifiedreceivers",      {{s}, {}} },

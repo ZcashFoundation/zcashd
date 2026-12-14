@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Compare the zcashd and Zakura NU7 differential dumps (see SPEC.md).
+"""Compare a zcashd and a Zakura differential dump: the NU7 dumps (this directory's SPEC.md)
+or the NU8 dumps (../nu8-diff/SPEC.md), which share one record format.
 
 Usage: compare.py [--fail-on-diff] ZCASHD_JSONL ZAKURA_JSONL[.gz]
 
@@ -9,7 +10,8 @@ emitted. A series or height only one side emitted is a difference, so a dump can
 leaving values out. A value that one side reports as MISSING (no such function) is listed but
 not counted as a difference, for the quantities in MISSING_ALLOWED and as long as the other side
 has a record there too. An ERR value (a production function or scenario that failed) is a
-difference even when both sides report it.
+difference even when both sides report it. A scenario that one side could not build (a SCENARIO
+ERR record) is one difference, and its series are not compared one by one.
 """
 import bisect
 import gzip
@@ -48,6 +50,25 @@ def load(path):
 MISSING_ALLOWED = {"tx_version_allowed"}
 
 
+def merge_ranges(value):
+    """A funding_stream_ranges value with adjacent ranges joined: "a..b,b..c" becomes "a..c".
+
+    A range list names a set of heights. Zakura splits each funding stream group at the NU8
+    height when ZIP 1018 moves the grants share to FDLDF, so a lockbox stream in that group
+    shows two adjacent ranges where zcashd-compat has one; both name the same heights.
+    """
+    if value is None or value == "none" or is_err(value) or value.startswith("MISSING"):
+        return value
+    merged = []
+    for part in value.split(","):
+        start, end = part.split("..")
+        if merged and merged[-1][1] == start:
+            merged[-1][1] = end
+        else:
+            merged.append([start, end])
+    return ",".join(f"{start}..{end}" for start, end in merged)
+
+
 def is_err(value):
     """Whether a record's value reports a failure (see SPEC.md); None means no record."""
     return value is not None and value.startswith("ERR:")
@@ -59,9 +80,27 @@ def value_at(points, heights, h):
     return points[heights[i]] if i >= 0 else None
 
 
+def failed_scenarios(a, b):
+    """Returns {scenario: difference} for each scenario that a side reports as unbuildable."""
+    failed = {}
+    for name, recs in (("zcashd", a), ("zakura", b)):
+        for (scenario, quantity, _), values in recs.items():
+            if quantity == "SCENARIO" and any(is_err(v) for v in values.values()):
+                errs = ", ".join(v for v in values.values() if is_err(v))
+                failed.setdefault(scenario, []).append(f"{name} {errs}")
+    out = {}
+    for scenario, sides in failed.items():
+        others = sum(1 for k in set(a) | set(b) if k[0] == scenario and k[1] != "SCENARIO")
+        out[scenario] = f"SCENARIO {scenario}: {'; '.join(sides)}; {others} series not compared"
+    return out
+
+
 def compare(a, b):
     """Returns (differences, notes) between the zcashd dump a and the Zakura dump b."""
-    diffs, notes = [], []
+    failed = failed_scenarios(a, b)
+    diffs, notes = [failed[s] for s in sorted(failed)], []
+    a = {k: v for k, v in a.items() if k[0] not in failed}
+    b = {k: v for k, v in b.items() if k[0] not in failed}
     for k in sorted(set(a) ^ set(b)):
         diffs.append(f"ONLY in {'zcashd' if k in a else 'zakura'}: {k}")
     for k in sorted(set(a) & set(b)):
@@ -77,6 +116,8 @@ def compare(a, b):
             heights = sorted(set(va) | set(vb), key=lambda h: (h is None, h))
             # None, which no record's (string) value can be, marks a height a side has no record for.
             pairs = [(h, va.get(h), vb.get(h)) for h in heights]
+        if quantity == "funding_stream_ranges":
+            pairs = [(h, merge_ranges(x), merge_ranges(y)) for h, x, y in pairs]
         bad = [(h, x, y) for h, x, y in pairs if x != y or is_err(x) or is_err(y)]
         missing = [p for p in bad if quantity in MISSING_ALLOWED and None not in p[1:]
                    and not (is_err(p[1]) or is_err(p[2]))

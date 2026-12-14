@@ -341,6 +341,23 @@ pub extern "C" fn orchard_spending_key_clone(key: *const SpendingKey) -> *mut Sp
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// Writes the 32 bytes of the spending key `key` to `out`, for a builder that signs in Rust.
+///
+/// Returns `false` and leaves `out` unmodified if `key` or `out` is null.
+#[no_mangle]
+pub extern "C" fn orchard_spending_key_to_bytes(
+    key: *const SpendingKey,
+    out: *mut [u8; 32],
+) -> bool {
+    match (unsafe { key.as_ref() }, unsafe { out.as_mut() }) {
+        (Some(key), Some(out)) => {
+            *out = *key.to_bytes();
+            true
+        }
+        _ => false,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn orchard_spending_key_free(key: *mut SpendingKey) {
     if !key.is_null() {
@@ -401,4 +418,24 @@ pub extern "C" fn orchard_spending_key_to_full_viewing_key(
     unsafe { key.as_ref() }
         .map(|key| Box::into_raw(Box::new(FullViewingKey::from(key))))
         .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spending_key_to_bytes_handles_null_and_copies_bytes() {
+        let mut out = [0xAAu8; 32];
+        assert!(!orchard_spending_key_to_bytes(std::ptr::null(), &mut out));
+        assert_eq!(out, [0xAAu8; 32]);
+
+        let seed = [0x42u8; 32];
+        let sk_ptr = orchard_spending_key_for_account(seed.as_ptr(), seed.len(), 133, 0);
+        assert!(!sk_ptr.is_null());
+        assert!(!orchard_spending_key_to_bytes(sk_ptr, std::ptr::null_mut()));
+        assert!(orchard_spending_key_to_bytes(sk_ptr, &mut out));
+        assert_ne!(out, [0xAAu8; 32]);
+        orchard_spending_key_free(sk_ptr);
+    }
 }

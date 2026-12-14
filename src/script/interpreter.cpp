@@ -17,6 +17,7 @@
 
 #include <librustzcash.h>
 #include <rust/constants.h>
+#include <rust/ffi_guard.h>
 #include <rust/transaction.h>
 
 using namespace std;
@@ -951,6 +952,17 @@ bool EvalScript(
                 return set_error(serror, SCRIPT_ERR_STACK_SIZE);
         }
     }
+    catch (const RustPanicError&)
+    {
+        throw;
+    }
+    catch (const rust::Error& e)
+    {
+        if (IsRustPanic(e)) {
+            throw;
+        }
+        return set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
+    }
     catch (...)
     {
         return set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
@@ -1136,12 +1148,38 @@ PrecomputedTransactionData::PrecomputedTransactionData(
     const std::vector<CTxOut>& allPrevOutputs) :
     preTx(nullptr, zcash_transaction_precomputed_free)
 {
+    if (txTo.IsV7()) {
+        return;
+    }
     CDataStream sAllPrevOutputs(SER_NETWORK, PROTOCOL_VERSION);
     sAllPrevOutputs << allPrevOutputs;
     SetPrecomputed(
         txTo,
         reinterpret_cast<const unsigned char*>(sAllPrevOutputs.data()),
         sAllPrevOutputs.size());
+}
+
+PrecomputedTransactionData::PrecomputedTransactionData(
+    const CTransaction& txTo,
+    const std::vector<CTxOut>& allPrevOutputs,
+    const std::vector<CTxOut>& pqPrevOutputs) :
+    preTx(nullptr, zcash_transaction_precomputed_free)
+{
+    CDataStream sAllPrevOutputs(SER_NETWORK, PROTOCOL_VERSION);
+    sAllPrevOutputs << allPrevOutputs;
+    if (txTo.IsV7()) {
+        CDataStream sPqPrevOutputs(SER_NETWORK, PROTOCOL_VERSION);
+        sPqPrevOutputs << pqPrevOutputs;
+        v7Precomputed = v7::precompute(
+            txTo.GetV7().GetTx(),
+            {reinterpret_cast<const uint8_t*>(sAllPrevOutputs.data()), sAllPrevOutputs.size()},
+            {reinterpret_cast<const uint8_t*>(sPqPrevOutputs.data()), sPqPrevOutputs.size()});
+    } else {
+        SetPrecomputed(
+            txTo,
+            reinterpret_cast<const unsigned char*>(sAllPrevOutputs.data()),
+            sAllPrevOutputs.size());
+    }
 }
 
 PrecomputedTransactionData::PrecomputedTransactionData(
@@ -1158,6 +1196,12 @@ void PrecomputedTransactionData::SetPrecomputed(
     const unsigned char* allPrevOutputs,
     size_t allPrevOutputsLen)
 {
+    // Each signature of a v7 transaction signs its own ZIP 248 digest, which
+    // `v7Precomputed` holds. It has no ZIP 244 digest.
+    if (txTo.IsV7()) {
+        return;
+    }
+
     bool isOverwinterV3 =
         txTo.fOverwintered &&
         txTo.nVersionGroupId == OVERWINTER_VERSION_GROUP_ID &&
@@ -1178,10 +1222,16 @@ void PrecomputedTransactionData::SetPrecomputed(
         // TODO: If we already have this serialized, use it.
         CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
         ss << txTo;
-        preTx.reset(zcash_transaction_precomputed_init(
+        PrecomputedTxParts* rawPreTx = nullptr;
+        const uint8_t status = zcash_transaction_precomputed_init(
             reinterpret_cast<const unsigned char*>(ss.data()),
-            ss.size(), allPrevOutputs, allPrevOutputsLen));
-        if (preTx == nullptr) {
+            ss.size(), allPrevOutputs, allPrevOutputsLen, &rawPreTx);
+        preTx.reset(rawPreTx);
+        if (status == ZCASH_TX_PRECOMPUTED_PANICKED) {
+            throw RustPanicError(
+                "PrecomputedTransactionData::SetPrecomputed: Rust panic in zcash_transaction_precomputed_init");
+        }
+        if (status != ZCASH_TX_PRECOMPUTED_OK || preTx == nullptr) {
             throw std::ios_base::failure("Invalid arguments to PrecomputedTransactionData");
         }
     }
@@ -1190,15 +1240,15 @@ void PrecomputedTransactionData::SetPrecomputed(
 SigVersion SignatureHashVersion(const CTransaction& txTo)
 {
     if (txTo.fOverwintered) {
-        // v5 (ZIP 225) and v6 (ZIP 248 / NU6.3 Ironwood) both use the ZIP 244
+        // v5 (ZIP 225) and v6 (NU6.3 Ironwood) both use the ZIP 244
         // signature digest. For v6 the digest additionally commits to the
         // Ironwood bundle; that is handled inside
         // zcash_transaction_zip244_signature_digest, which dispatches on the
-        // parsed transaction version. Omitting ZIP248 here would fall through to
+        // parsed transaction version. Omitting v6 here would fall through to
         // the legacy Sapling/Overwinter sighash and compute a different digest
         // than Zebra, forking at the first v6 transaction after NU6.3.
         if (txTo.nVersionGroupId == ZIP225_VERSION_GROUP_ID ||
-            txTo.nVersionGroupId == ZIP248_VERSION_GROUP_ID) {
+            txTo.nVersionGroupId == V6_VERSION_GROUP_ID) {
             return SIGVERSION_ZIP244;
         } else if (txTo.nVersionGroupId == SAPLING_VERSION_GROUP_ID) {
             return SIGVERSION_SAPLING;
@@ -1222,6 +1272,15 @@ uint256 SignatureHash(
     if (nIn >= txTo.vin.size() && nIn != NOT_AN_INPUT) {
         //  nIn out of range
         throw logic_error("input index is out of range");
+    }
+
+    // A v7 transaction has no digest that all its signatures share: each signature signs
+    // its own ZIP 248 digest, which `v7::precompute` computes from the spent coins. Common
+    // verifies the legacy and PQ inputs (decision D-9), and the batch validators check the
+    // shielded signatures. Every caller treats this error as a failed signature, so no v7
+    // signature verifies against the txid or a digest of another version.
+    if (txTo.IsV7()) {
+        throw logic_error("a v7 transaction has no shared signature digest (ZIP 248)");
     }
 
     auto sigversion = SignatureHashVersion(txTo);
@@ -1273,12 +1332,16 @@ uint256 SignatureHash(
             // The consensusBranchId parameter is ignored; we use the value stored
             // in the transaction itself.
             uint256 hash;
-            if (!zcash_transaction_zip244_signature_digest(
+            const uint8_t status = zcash_transaction_zip244_signature_digest(
                 txdata.preTx.get(),
                 nHashType,
                 nIn,
-                hash.begin()))
-            {
+                hash.begin());
+            if (status == ZCASH_TX_SIGHASH_PANICKED) {
+                throw RustPanicError(
+                    "SignatureHash: Rust panic in zcash_transaction_zip244_signature_digest");
+            }
+            if (status != ZCASH_TX_SIGHASH_OK) {
                 throw std::logic_error("We should not reach here.");
             }
             return hash;

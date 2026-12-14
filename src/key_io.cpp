@@ -60,6 +60,7 @@ public:
     size_t operator()(const libzcash::SaplingPaymentAddress &zaddr) const { return 43; }
     size_t operator()(const CScriptID &p2sh) const { return 20; }
     size_t operator()(const CKeyID &p2pkh) const { return 20; }
+    size_t operator()(const libzcash::PqTransparentReceiver &pq) const { return 33; }
     size_t operator()(const libzcash::UnknownReceiver &unknown) const { return unknown.data.size(); }
 };
 
@@ -99,8 +100,17 @@ public:
         memcpy(data, p2pkh.begin(), p2pkh.size());
     }
 
+    void operator()(const libzcash::PqTransparentReceiver &pq) const {
+        auto bytes = pq.ToBytes();
+        assert(length == bytes.size());
+        memcpy(data, bytes.data(), bytes.size());
+    }
+
     void operator()(const libzcash::UnknownReceiver &unknown) const {
-        memcpy(data, unknown.data.data(), unknown.data.size());
+        assert(length == unknown.data.size());
+        if (length > 0) {
+            memcpy(data, unknown.data.data(), length);
+        }
     }
 };
 
@@ -112,6 +122,28 @@ static void GetReceiver(const void* ua, size_t index, unsigned char* data, size_
     std::visit(
         CopyDataForReceiver(data, length),
         reinterpret_cast<const libzcash::UnifiedAddress*>(ua)->GetReceiversAsParsed()[index]);
+}
+
+static uint32_t GetMetadataTypecode(const void* ua, size_t index)
+{
+    return reinterpret_cast<const libzcash::UnifiedAddress*>(ua)->GetMetadataItems()[index].typecode;
+}
+
+static size_t GetMetadataLen(const void* ua, size_t index)
+{
+    return reinterpret_cast<const libzcash::UnifiedAddress*>(ua)->GetMetadataItems()[index].data.size();
+}
+
+/**
+ * `data` MUST be the length of the metadata item at this index.
+ */
+static void GetMetadata(const void* ua, size_t index, unsigned char* data, size_t length)
+{
+    const auto& item = reinterpret_cast<const libzcash::UnifiedAddress*>(ua)->GetMetadataItems()[index];
+    assert(length == item.data.size());
+    if (length > 0) {
+        memcpy(data, item.data.data(), length);
+    }
 }
 
 class PaymentAddressEncoder
@@ -158,10 +190,20 @@ public:
         auto encoded = zcash_address_serialize_unified(
             keyConstants.NetworkIDString().c_str(),
             &uaddr,
+            static_cast<uint8_t>(uaddr.GetRevision()),
             uaddr.size(),
             GetTypecode,
             GetReceiverLen,
-            GetReceiver);
+            GetReceiver,
+            uaddr.GetMetadataItems().size(),
+            GetMetadataTypecode,
+            GetMetadataLen,
+            GetMetadata);
+        // Common refuses an address that breaks a ZIP 316 rule. The wallet never
+        // builds one, and a parsed address re-encodes unchanged.
+        if (encoded == nullptr) {
+            return "";
+        }
         // Copy the C-string into C++.
         std::string res(encoded);
         // Free the C-string.
@@ -453,6 +495,27 @@ std::optional<T1> DecodeAny(
     }
 
     return std::nullopt;
+}
+
+std::optional<libzcash::PqTransparentReceiver> KeyIO::DecodePqLookup(const std::string& str) const
+{
+    unsigned char receiver[33];
+    if (!zcash_address_parse_pq_lookup(str.c_str(), keyConstants.NetworkIDString().c_str(), receiver)) {
+        return std::nullopt;
+    }
+    uint256 commitment;
+    std::copy(receiver + 1, receiver + 33, commitment.begin());
+    return libzcash::PqTransparentReceiver(receiver[0], commitment);
+}
+
+std::string KeyIO::EncodePqLookup(const libzcash::PqTransparentReceiver& receiver) const
+{
+    auto bytes = receiver.ToBytes();
+    auto encoded = zcash_address_encode_pq_lookup(keyConstants.NetworkIDString().c_str(), bytes.data());
+    assert(encoded != nullptr);
+    std::string res(encoded);
+    zcash_address_string_free(encoded);
+    return res;
 }
 
 std::optional<libzcash::PaymentAddress> KeyIO::DecodePaymentAddress(const std::string& str) const

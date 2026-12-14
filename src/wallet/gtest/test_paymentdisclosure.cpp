@@ -92,6 +92,7 @@ TEST(paymentdisclosure, mainnet) {
     fs::path pathTemp = fs::temp_directory_path() / fs::unique_path();
     fs::create_directories(pathTemp);
     mapArgs["-datadir"] = pathTemp.string();
+    ClearDatadirCache();
 
     PaymentDisclosureDBTest mydb(pathTemp);
 

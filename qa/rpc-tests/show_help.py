@@ -398,7 +398,7 @@ Debugging/Testing options:
 |
 |  -limitancestorcount=<n>
 |       Do not accept transactions if number of in-mempool ancestors is <n> or
-|       more (default: 100)
+|       more (default: 3)
 |
 |  -limitancestorsize=<n>
 |       Do not accept transactions whose size with all in-mempool ancestors
@@ -406,7 +406,7 @@ Debugging/Testing options:
 |
 |  -limitdescendantcount=<n>
 |       Do not accept transactions if any ancestor would have <n> or more
-|       in-mempool descendants (default: 1000)
+|       in-mempool descendants (default: 3)
 |
 |  -limitdescendantsize=<n>
 |       Do not accept transactions if any ancestor would have more than <n>

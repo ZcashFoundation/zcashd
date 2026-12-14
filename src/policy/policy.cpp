@@ -61,9 +61,17 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
     bool saplingActive = chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_SAPLING);
     bool nu5Active = chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU5);
     bool nu6point3Active = chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU6_3);
+    bool nu8Active = chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_NU8);
 
-    if (nu6point3Active) {
-        // NU6.3 standard rules apply: v6 (ZIP 248) transactions are valid from NU6.3.
+    if (nu8Active) {
+        // NU8 standard rules apply: v5, v6, and v7 (ZIP 248) transactions are valid from NU8
+        // (v4 was deprecated in NU7 per ZIP 2003).
+        if (tx.nVersion > CTransaction::NU8_MAX_CURRENT_VERSION || tx.nVersion < CTransaction::NU8_MIN_CURRENT_VERSION) {
+            reason = "nu8-version";
+            return false;
+        }
+    } else if (nu6point3Active) {
+        // NU6.3 standard rules apply: v6 transactions are valid from NU6.3.
         if (tx.nVersion > CTransaction::NU6_3_MAX_CURRENT_VERSION || tx.nVersion < CTransaction::NU6_3_MIN_CURRENT_VERSION) {
             reason = "nu6.3-version";
             return false;
@@ -94,6 +102,9 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
         }
     }
 
+    // `vin` holds only the legacy inputs, so the scriptSig rules below apply to them
+    // alone. A PQ input carries a signature larger than their size limit, and consensus
+    // already requires it to be push-only (ZIP 273 "Relay policy").
     for (const CTxIn& txin : tx.vin)
     {
         // Biggest 'standard' txin is a 15-of-15 P2SH multisig with compressed
@@ -110,6 +121,14 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
         if (!txin.scriptSig.IsPushOnly()) {
             reason = "scriptsig-not-pushonly";
             return false;
+        }
+    }
+    if (tx.IsV7()) {
+        for (const auto& input : tx.GetV7().GetShape().pq_inputs) {
+            if (input.script_size > MAX_STANDARD_PQ_SCRIPTSIG_SIZE) {
+                reason = "pq-scriptsig-size";
+                return false;
+            }
         }
     }
 
@@ -129,6 +148,15 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
         } else if (txout.IsDust()) {
             reason = "dust";
             return false;
+        }
+    }
+    if (tx.IsV7()) {
+        const CAmount pqDustThreshold = CTxOut::GetPqDustThreshold();
+        for (const auto& pqOut : tx.GetV7().GetShape().pq_outputs) {
+            if (pqOut.value < pqDustThreshold) {
+                reason = "dust";
+                return false;
+            }
         }
     }
 

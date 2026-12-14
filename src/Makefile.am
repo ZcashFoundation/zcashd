@@ -7,7 +7,7 @@
 DIST_SUBDIRS = secp256k1 univalue
 
 AM_LDFLAGS = $(PTHREAD_CFLAGS) $(LIBTOOL_LDFLAGS) $(HARDENED_LDFLAGS) $(GPROF_LDFLAGS) $(SANITIZER_LDFLAGS)
-AM_CXXFLAGS = $(DEBUG_CXXFLAGS) $(HARDENED_CXXFLAGS) $(ERROR_CXXFLAGS) $(GPROF_CXXFLAGS) $(SANITIZER_CXXFLAGS) $(WARNING_CXXFLAGS)
+AM_CXXFLAGS = $(DEBUG_CXXFLAGS) $(HARDENED_CXXFLAGS) $(ERROR_CXXFLAGS) $(GPROF_CXXFLAGS) $(SANITIZER_CXXFLAGS) $(WARNING_CXXFLAGS) $(NU8DIFF_COVERAGE_CXXFLAGS)
 AM_CPPFLAGS = $(DEBUG_CPPFLAGS) $(HARDENED_CPPFLAGS)
 EXTRA_LIBRARIES =
 
@@ -98,13 +98,12 @@ $(CXXBRIDGE_H) $(CXXBRIDGE_CPP): $(CXXBRIDGE_RS)
 # We pass through CC etc. flags so they are available to Rust dependencies that internally
 # compile C or C++ code with the `cc` crate.
 #
-# We depend on the secp256k1 crate for some logic on the Rust side of the FFI. This crate
-# is a wrapper around libsecp256k1, which we already vendor in our code; the crate vendors
-# its own copy with non-colliding symbols. To ensure that we only use a single version of
-# libsecp256k1, we disable symbol renaming in the secp256k1-sys crate  so it links to the
-# same library as the C++ code.
-# - Note that this does not prevent the secp256k1-sys vendored code from being built; this
-#   requires https://github.com/rust-bitcoin/rust-secp256k1/issues/380 to be addressed.
+# The Rust side depends on the secp256k1 crate, which wraps libsecp256k1. Each
+# secp256k1-sys version builds its own bundled libsecp256k1 with version-prefixed symbols,
+# so it does not collide with the copy in src/secp256k1 that the C++ code uses. We keep
+# that bundled library, as Zakura does: the Rust bindings then call the C library they
+# were written for. Common's secp256k1 0.33 expects the libsecp256k1 0.8 that
+# secp256k1-sys 0.14 bundles, not the src/secp256k1 copy.
 # Cargo's per-target *_LINKER expects a single program, and linking does not
 # benefit from ccache (which wraps compilation, not linking). $(CC) carries a
 # "ccache <compiler>" prefix, so pass just the compiler (the last word) as the
@@ -121,7 +120,7 @@ ZCASH_UNSTABLE_RUSTFLAG = $(if $(ZCASH_UNSTABLE),--cfg zcash_unstable=\"$(ZCASH_
 ZCASH_UNSTABLE_CHECKCFG = --check-cfg cfg(zcash_unstable,values(\"nu6.3\",\"nu7\"))
 RUST_ENV_VARS = \
   RUSTC="$(RUSTC)" \
-  RUSTFLAGS="--cfg=rust_secp_no_symbol_renaming $(ZCASH_UNSTABLE_RUSTFLAG) $(ZCASH_UNSTABLE_CHECKCFG) -L native=$(abs_top_srcdir)/src/secp256k1/.libs" \
+  RUSTFLAGS="$(ZCASH_UNSTABLE_RUSTFLAG) $(ZCASH_UNSTABLE_CHECKCFG)" \
   CC="$(CC)" \
   CFLAGS="$(CFLAGS)" \
   CXX="$(CXX)" \
@@ -163,7 +162,7 @@ LIBBITCOIN_CRYPTO_SHANI = crypto/libbitcoin_crypto_shani.a
 LIBBITCOIN_CRYPTO += $(LIBBITCOIN_CRYPTO_SHANI)
 endif
 
-cargo-build: $(CARGO_CONFIGURED) $(LIBSECP256K1)
+cargo-build: $(CARGO_CONFIGURED)
 	$(rust_verbose)$(RUST_ENV_VARS) $(CARGO) build $(RUST_BUILD_OPTS) $(cargo_verbose)
 
 cargo-build-lib: cargo-build
@@ -349,9 +348,11 @@ BITCOIN_CORE_H = \
   wallet/orchard.h \
   wallet/paymentdisclosure.h \
   wallet/paymentdisclosuredb.h \
+  wallet/pq_wallet.h \
   wallet/rpcwallet.h \
   wallet/wallet.h \
   wallet/walletdb.h \
+  wallet/wallet_build_entry.h \
   wallet/wallet_tx_builder.h \
   warnings.h \
   weighted_map.h \
@@ -440,12 +441,14 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/asyncrpcoperation_saplingmigration.cpp \
   wallet/asyncrpcoperation_sendmany.cpp \
   wallet/asyncrpcoperation_shieldcoinbase.cpp \
+  wallet/wallet_build_entry.cpp \
   wallet/wallet_tx_builder.cpp \
   wallet/crypter.cpp \
   wallet/db.cpp \
   wallet/orchard.cpp \
   wallet/paymentdisclosure.cpp \
   wallet/paymentdisclosuredb.cpp \
+  wallet/pq_wallet.cpp \
   wallet/rpcdisclosure.cpp \
   wallet/rpcdump.cpp \
   wallet/rpcwallet.cpp \
@@ -532,6 +535,8 @@ libbitcoin_script_a_SOURCES = \
   primitives/sapling.h \
   primitives/transaction.cpp \
   primitives/transaction.h \
+  primitives/v7_data.cpp \
+  primitives/v7_data.h \
   pubkey.cpp \
   pubkey.h \
   script/interpreter.cpp \
@@ -825,4 +830,84 @@ endif
 
 if ENABLE_BENCH
 include Makefile.bench.include
+endif
+
+if ENABLE_NU8DIFF
+# libzcashd_nu8diff.so: zcashd-compat's consensus and policy checks as a test-only C ABI
+# for the NU8 differential fuzz harness (src/fuzzing/nu8diff/nu8diff.h). The target
+# `nu8diff` builds it after the cxx bridge headers, which every C++ object includes;
+# without coverage the default target builds it too. zcutil/nu8diff/build.sh builds it
+# from scratch.
+LIBNU8DIFF = libnu8diff.a
+EXTRA_LIBRARIES += $(LIBNU8DIFF)
+libnu8diff_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+libnu8diff_a_CXXFLAGS = $(AM_CXXFLAGS)
+libnu8diff_a_SOURCES = \
+  fuzzing/nu8diff/nu8diff.cpp \
+  fuzzing/nu8diff/nu8diff.h \
+  fuzzing/nu8diff/nu8diff_testing.h \
+  fuzzing/nu8diff/nu8diff_translation.cpp
+
+NU8DIFF_SO = libzcashd_nu8diff.so
+NU8DIFF_MAP = $(srcdir)/fuzzing/nu8diff/nu8diff.map
+
+# The archives of zcashd_LDADD. NU8DIFF_ARCHIVES names each libtool library by its
+# static archive.
+NU8DIFF_LINK_DEPS = \
+  $(LIBBITCOIN_SERVER) \
+  $(LIBBITCOIN_WALLET) \
+  $(LIBBITCOIN_COMMON) \
+  $(LIBCXXBRIDGE) \
+  $(LIBUNIVALUE) \
+  $(LIBBITCOIN_UTIL) \
+  $(LIBBITCOIN_ZMQ) \
+  $(LIBBITCOIN_CONSENSUS) \
+  $(LIBBITCOIN_SCRIPT) \
+  $(LIBBITCOIN_CRYPTO) \
+  $(LIBRUSTZCASH) \
+  $(LIBZCASH) \
+  $(LIBLEVELDB) \
+  $(LIBLEVELDB_SSE42) \
+  $(LIBMEMENV) \
+  $(LIBSECP256K1)
+NU8DIFF_ARCHIVES = \
+  $(filter %.a,$(NU8DIFF_LINK_DEPS)) \
+  $(top_builddir)/target/$(RUST_TARGET)/release/librustzcash.a \
+  univalue/.libs/libunivalue.a \
+  secp256k1/.libs/libsecp256k1.a
+
+# Under coverage the C++ calls the __sanitizer_cov_* hooks, which the fuzz binary
+# exports to the library (-Wl,--export-dynamic), so they stay undefined here. The
+# executables cannot link without a sanitizer runtime, so only `nu8diff` builds. Under
+# --with-sanitizers the sanitizer runtime likewise comes from the executable, so the
+# shared link omits SANITIZER_LDFLAGS (which contains executable-only flags such as
+# -static-libasan) and drops --no-undefined.
+if ENABLE_NU8DIFF_COVERAGE
+NU8DIFF_NO_UNDEFINED =
+else
+NU8DIFF_NO_UNDEFINED = -Wl,--no-undefined
+all-local: $(NU8DIFF_SO)
+endif
+
+$(NU8DIFF_SO): $(LIBNU8DIFF) $(NU8DIFF_LINK_DEPS) $(NU8DIFF_MAP)
+	$(AM_V_CXXLD)$(CXX) -shared -o $@ $(PTHREAD_CFLAGS) $(LDFLAGS) \
+	  -Wl,--version-script=$(NU8DIFF_MAP) $(if $(SANITIZER_CXXFLAGS),,$(NU8DIFF_NO_UNDEFINED)) \
+	  -Wl,--whole-archive $(LIBNU8DIFF) -Wl,--no-whole-archive \
+	  -Wl,--start-group $(NU8DIFF_ARCHIVES) -Wl,--end-group \
+	  $(BOOST_LIBS) $(BDB_LIBS) $(EVENT_PTHREADS_LIBS) $(EVENT_LIBS) $(ZMQ_LIBS) \
+	  $(LIBZCASH_LIBS) $(NU8DIFF_CXX_LIBS) -ldl
+
+nu8diff: $(BUILT_SOURCES)
+	$(MAKE) $(AM_MAKEFLAGS) $(NU8DIFF_SO)
+
+# The library exports only the nu8diff_* functions.
+check-nu8diff-exports: $(NU8DIFF_SO)
+	@exports=`$(NM) -D --defined-only $(NU8DIFF_SO) | awk 'NF { print $$NF }'`; \
+	if test -z "$$exports"; then echo "$(NU8DIFF_SO) exports no symbols"; exit 1; fi; \
+	extra=`printf '%s\n' "$$exports" | grep -v '^nu8diff_' || true`; \
+	if test -n "$$extra"; then echo "$(NU8DIFF_SO) exports more than nu8diff_*:"; echo "$$extra"; exit 1; fi; \
+	echo "$(NU8DIFF_SO) exports `printf '%s\n' "$$exports" | wc -l` symbols, all nu8diff_*"
+
+.PHONY: nu8diff check-nu8diff-exports
+CLEANFILES += $(NU8DIFF_SO)
 endif

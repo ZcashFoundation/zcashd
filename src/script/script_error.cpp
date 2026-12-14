@@ -68,6 +68,26 @@ const char* ScriptErrorString(const ScriptError serror)
             return "NOPx reserved for soft-fork upgrades";
         case SCRIPT_ERR_PUBKEYTYPE:
             return "Public key is neither compressed or uncompressed";
+        case SCRIPT_ERR_CLEANSTACK:
+            return "Stack size must be exactly one after execution";
+        case SCRIPT_ERR_PQ_COMMITMENT:
+            return "PQ input script does not match the commitment of the spent coin";
+        case SCRIPT_ERR_PQ_NO_BODY:
+            return "PQ input script pushes no script";
+        case SCRIPT_ERR_PQ_SIG_SIZE:
+            return "PQ signature has the wrong length";
+        case SCRIPT_ERR_PQ_NULLFAIL:
+            return "Non-empty PQ signature failed";
+        case SCRIPT_ERR_PQ_CHECK_BUDGET:
+            return "PQ signature checks exceed the input's byte budget";
+        case SCRIPT_ERR_PQ_REFUSED_OPCODE:
+            return "Opcode refused in a PQ script";
+        case SCRIPT_ERR_PQ_OPERAND_SIZE:
+            return "Opcode operand larger than 520 bytes in a PQ script";
+        case SCRIPT_ERR_PQ_MINIMALIF:
+            return "PQ IF/NOTIF argument must be empty or 0x01";
+        case SCRIPT_ERR_STACK_BYTES:
+            return "PQ script stack byte limit exceeded";
         case SCRIPT_ERR_UNKNOWN_ERROR:
         case SCRIPT_ERR_ERROR_COUNT:
         default: break;

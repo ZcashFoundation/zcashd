@@ -1,27 +1,25 @@
 #include "consensus/validation.h"
 #include "chainparams.h"
+#include "main.h"
 #include "proof_verifier.h"
 
-extern bool CheckBlock(
-    const CBlock& block,
-    CValidationState& state,
-    const CChainParams& chainparams,
-    libzcash::ProofVerifier& verifier,
-    bool fCheckPOW = true,
-    bool fCheckMerkleRoot = true);
+#include <sodium.h>
 
 bool init_done = false;
 
-const CChainParams& chainparams = NULL;
-auto verifier = libzcash::ProofVerifier::Strict();
+const CChainParams* chainparams = nullptr;
+auto verifier = ProofVerifier::Disabled();
 
 
 int fuzz_CheckBlock(CBlock block) {
     int retval = 0;
 
     if (!init_done) {
+        if (sodium_init() == -1) {
+            return -1;
+        }
         SelectParams(CBaseChainParams::MAIN);
-        chainparams = Params()
+        chainparams = &Params();
         init_done = true;
     }
 
@@ -29,7 +27,7 @@ int fuzz_CheckBlock(CBlock block) {
 
     // We don't check the PoW or Merkle tree root in order to reach more code.
 
-    if (!CheckBlock(block, state, chainparams, verifier, false, false)) {
+    if (!CheckBlock(block, state, *chainparams, verifier, false, false, true)) {
         retval = -1;
     }
 
