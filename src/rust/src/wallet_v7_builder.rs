@@ -511,15 +511,51 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn mainnet_receiver_can_be_spent_from_seed_at_activation() {
+        use zcash_address::unified::{pq_lookup, PqReceiver};
+        use zcash_protocol::consensus::NetworkType;
+
+        let main = network(
+            "main", 347_500, 419_200, 653_600, 903_000, 1_046_400, 1_687_104, 2_726_400, 3_146_400,
+            3_364_600, 3_428_143, 3_543_405, 3_685_000,
+        )
+        .unwrap();
+        let seed: Vec<u8> = (0..64).collect();
+        let key = wallet_pq_keys::derive_pq_key("main", &seed, 0, 0, 0, 0).unwrap();
+        let commitment =
+            wallet_pq_keys::pq_single_key_commitment(&key.public_key, &key.body).unwrap();
+        let mut receiver = [0; 33];
+        receiver[0] = ParameterSet::Bonsai.scheme();
+        receiver[1..].copy_from_slice(&commitment);
+        let address = pq_lookup::encode(NetworkType::Main, PqReceiver::from_bytes(receiver));
+        let decoded = pq_lookup::parse(&address, NetworkType::Main).unwrap();
+        assert_eq!(decoded.receiver().as_bytes(), &receiver);
+        assert!(pq_lookup::parse(&address, NetworkType::Test).is_err());
+
+        // Reconstruct the signing key from the seed and origin alone.
+        let mut b = new_v7_wallet_builder(&main, 3_685_000, 3_685_120, &[], &[]).unwrap();
+        b.add_pq_input("main", &seed, 0, 0, 0, [1; 32], 3, 100_000, 1, commitment)
+            .unwrap();
+        b.add_legacy_output(0, [9; 20], 90_000).unwrap();
+        let bytes = build_v7_wallet_tx(b, 10_000, &[]).unwrap();
+        let spent = PqTxOut::new(
+            Zatoshis::from_u64(100_000).unwrap(),
+            ParameterSet::Bonsai,
+            commitment,
+        );
+        check(&bytes, &[], &[spent]);
+    }
+
     /// case-187: one PQ coin pays a P2PKH address with PQ change to index 0. The input
-    /// script is 7,858 bytes and the input 7,903, so ZIP 317 counts 53 actions.
+    /// script is 7,858 bytes and the input 7,903, so ZIP 317 counts 10 actions.
     #[test]
     fn pq_coin_to_p2pkh_verifies() {
         let mut b = new_v7_wallet_builder(&regtest(), 10, 130, &[], &[]).unwrap();
         add_pq(&mut b, 0, 3, 100_000);
         b.add_legacy_output(0, [9; 20], 20_000).unwrap();
-        b.add_pq_output(1, commitment(0), 27_000).unwrap();
-        let bytes = build_v7_wallet_tx(b, 53_000, &[]).unwrap();
+        b.add_pq_output(1, commitment(0), 70_000).unwrap();
+        let bytes = build_v7_wallet_tx(b, 10_000, &[]).unwrap();
         let tx = check(&bytes, &[], &[pq_coin(0, 100_000)]);
         let parts = tx.pq_parts().unwrap();
         assert_eq!(parts.inputs().len(), 1);

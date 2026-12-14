@@ -98,7 +98,8 @@ Wallet changes from NU8:
   ZIP 219 forbids new Sapling deposits. Pools that shield coinbase to Sapling
   must switch to Ironwood using a Unified Address with an Orchard receiver.
 - **PQ addresses (ZIP 333, ZIP 316 Revision 2).** `z_getaddressforaccount`
-  accepts the receiver type `"pq"`. It derives a post-quantum (PQ) transparent
+  accepts the receiver type `"pq"` on Mainnet, Testnet and Regtest.
+  It derives a post-quantum (PQ) transparent
   key and returns a Revision 2 Unified Address that holds its PQ receiver, and
   optionally an Orchard receiver. The optional fourth argument `pq_key_mode`
   chooses `"regular"` (the default) or `"high-volume"` keys; an account's first
@@ -135,11 +136,12 @@ Wallet changes from NU8:
   317 logical action, as Zakura does, for `-txunpaidactionlimit`, low-fee
   eviction and block template selection, and caps the size-based minimum relay
   fee at 800 zatoshis. The wallet still pays 1,000 zatoshis per action. Like
-  Zakura, the mempool counts one action per 160 bytes of transparent inputs at
-  every height, and adds 2 bytes for each legacy input of a v7 transaction. The
-  wallet moves from 150 to 160 bytes at NU8. A PQ input counts 36 + 4 + 2 +
-  CompactSize(L) + L bytes towards the action count (7,903 for a Bonsai
-  signature, 50 actions) and a PQ output 42 bytes.
+  Zakura, the mempool counts 160 legacy input bytes per action at every
+  height, including two extra bytes per v7 legacy input. The wallet moves
+  from 150 to 160 bytes at NU8. ZIP 317 revision 3 counts 800 PQ input bytes
+  per action. Legacy and PQ inputs can share a partial action. A 7,903-byte
+  single-key PQ input counts as 10 actions, costing 10,000 zatoshis by default
+  with a relay minimum of 4,000. Each PQ output still counts as 42 bytes.
 
 Mempool changes from NU8:
 

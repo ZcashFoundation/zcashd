@@ -142,9 +142,8 @@ CalcZIP317Fee(
     if ((!pqInputScriptSizes.empty() || pqOutputCount > 0) && saplingInputCount > 0) {
         saplingOutputs = std::max<size_t>(saplingOutputs, 2);
     }
-    // ZIP 317 counts PQ inputs and outputs at their encoded sizes, with the legacy ones
-    // (ZIP 273 "Fees"). From NU8 the count follows Common's wallet: 160 input bytes per
-    // action, and a sighash record for each legacy input whichever version is built
+    // From NU8, ZIP 317 counts 800 PQ input bytes or 160 legacy input bytes per
+    // action. Like Common, we budget a sighash record for every legacy input
     // (`FeeRule::fee_required`, `InputSize::for_legacy_spend_at`).
     size_t logicalActionCount = CalculateLogicalActionCount(
             vin,

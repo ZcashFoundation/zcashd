@@ -15,7 +15,7 @@ Sapling. From NU8 it funds its first PQ coin from that P2PKH coin (case-184). zc
 follows zakurad over the sidecar link with one `-connect`, as `wallet_ironwood_payouts.py`
 runs it.
 
-The script needs a zakurad with NU8 (Zakura v1.9.3 or later). The upstream RPC harness
+The script needs a zakurad with NU8 and ZIP 317 revision 3. The upstream RPC harness
 is disabled in this sidecar build, so the script runs both nodes directly.
 """
 import argparse
@@ -47,8 +47,8 @@ NU8_HEIGHT = 120
 WALLET_BIRTH = 1296688000
 COIN = 100_000_000
 MARGINAL_FEE = 1_000
-# ZIP 317 logical actions of one single-key PQ input: ceil(7,903 / 160).
-PQ_INPUT_ACTIONS = 50
+# ZIP 317 logical actions of one single-key PQ input: ceil(7,903 / 800).
+PQ_INPUT_ACTIONS = 10
 POLICY = "NoPrivacy"
 
 
@@ -281,7 +281,7 @@ def exercise(args, root):
         assert_equal(pair.pq_balance(keys["c"]), zats("0.3"))
 
         # case-187: one PQ coin to a P2PKH address, with PQ change to index 0. ZIP 317
-        # counts 50 actions for the PQ input.
+        # counts 10 actions for the PQ input.
         txid = pair.send(a_pq, [{"address": keys["taddr3"], "amount": Decimal("0.1")}])
         tx = pair.tx(txid)
         assert_equal(tx["version"], 7)

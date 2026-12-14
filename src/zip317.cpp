@@ -42,10 +42,13 @@ size_t CalculateLogicalActionCount(
         size_t pqOutputCount,
         size_t legacySighashSize,
         size_t inputBytesPerAction) {
-    size_t tx_in_total_size = GetTxIOFieldSize(vin) + legacySighashSize * vin.size();
+    const size_t legacyInputBytes = GetTxIOFieldSize(vin) + legacySighashSize * vin.size();
+    size_t pqInputBytes = 0;
     for (size_t scriptSize : pqInputScriptSizes) {
-        tx_in_total_size += PQ_INPUT_FIXED_SIZE + GetSizeOfCompactSize(scriptSize) + scriptSize;
+        pqInputBytes += PQ_INPUT_FIXED_SIZE + GetSizeOfCompactSize(scriptSize) + scriptSize;
     }
+    // Scale once so legacy and PQ inputs can share a partial action (ZIP 317 revision 3).
+    const size_t tx_in_total_size = legacyInputBytes + ceil_div(pqInputBytes, PQ_INPUT_DISCOUNT);
     const size_t tx_out_total_size = GetTxIOFieldSize(vout) + PQ_OUTPUT_SIZE * pqOutputCount;
 
     return std::max(ceil_div(tx_in_total_size, inputBytesPerAction),

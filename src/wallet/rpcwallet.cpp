@@ -3622,9 +3622,7 @@ UniValue z_getaddressforaccount(const UniValue& params, bool fHelp)
                         PqKeyModeToString(pwalletMain->GetPqAccount(account).value().mode));
                     break;
                 case WalletUAGenerationError::PqDerivationFailed:
-                    strErr = Params().NetworkIDString() == "main"
-                        ? "Error: PQ keys are not derived on Mainnet while the ZIP 333 context string is provisional."
-                        : "Error: PQ key derivation failed.";
+                    strErr = "Error: PQ key derivation failed.";
                     break;
             }
             throw JSONRPCError(RPC_WALLET_ERROR, strErr);

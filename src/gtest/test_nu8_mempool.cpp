@@ -66,14 +66,13 @@ TEST(NU8Mempool, ExportedPolicyConstants)
     EXPECT_EQ(MAX_STANDARD_PQ_SCRIPTSIG_SIZE, 166912u);
     EXPECT_EQ(MAX_MEMPOOL_PACKAGE_TRANSACTIONS, 3u);
     EXPECT_EQ(CTxOut::GetPqDustThreshold(), 57);
+    EXPECT_EQ(PQ_INPUT_BYTES_PER_ACTION, 800u);
     EXPECT_EQ(PQ_INPUT_FIXED_SIZE, 42u);
     EXPECT_EQ(PQ_OUTPUT_SIZE, 42u);
 }
 
-// case-94 (nu8-180, nu8-335): ZIP 317 counts a PQ input of script length L as 36 + 4 + 2 +
-// CompactSizeLen(L) + L bytes and a PQ output as 42 bytes, with no signature discount
-// (Zakura `zip317::conventional_actions`). A transaction paying exactly 400 per
-// conventional action has no unpaid action; one zatoshi less leaves one.
+// A PQ spend paying 400 zatoshis per action covers relay. One zatoshi less
+// leaves one action unpaid.
 TEST(NU8Mempool, Zip317CountsPqEntries)
 {
     const std::vector<CTxIn> noInputs;
@@ -83,21 +82,32 @@ TEST(NU8Mempool, Zip317CountsPqEntries)
             noInputs, noOutputs, 0, 0, 0, 0, sizes, pqOutputs, 0, TRANSPARENT_INPUT_BYTES_PER_ACTION);
     };
 
-    // Input scripts whose counted bytes land on 49 * 160 - 1, 49 * 160 and 49 * 160 + 1.
+    // One byte below, at and above ten actions, including the CompactSize prefix.
     for (const auto& [size, actions] : std::vector<std::pair<size_t, size_t>>{
-             {7794, 49}, {7795, 49}, {7796, 50}}) {
-        EXPECT_EQ(PqInputBytes(size), 7840 + size - 7795) << size;
+             {7954, 10}, {7955, 10}, {7956, 11}}) {
+        EXPECT_EQ(PqInputBytes(size), 45 + size);
         EXPECT_EQ(count({size}, 0), actions) << size;
     }
-    // The CompactSize length of the script counts: 252 bytes take 1 byte, 253 take 3.
-    EXPECT_EQ(PqInputBytes(252), 42u + 1 + 252);
-    EXPECT_EQ(PqInputBytes(253), 42u + 3 + 253);
-    EXPECT_EQ(count({117}, 0), 1u);
-    EXPECT_EQ(count({118}, 0), 2u);
-    // A single-key spend: a 7,812-byte signature and a 42-byte body take 7,858 bytes. Two
-    // round their 15,806 bytes together, to one action fewer than twice one.
-    EXPECT_EQ(count({7858}, 0), 50u);
-    EXPECT_EQ(count({7858, 7858}, 0), 99u);
+    // A 252-byte script uses a one-byte length. A 253-byte script needs three.
+    EXPECT_EQ(count({252, 460}, 0), 1u); // 295 + 505
+    EXPECT_EQ(count({253, 459}, 0), 2u); // 298 + 504
+    EXPECT_EQ(count({251, 461}, 0), 1u); // 294 + 506, scale only after adding
+    EXPECT_EQ(count({7858}, 0), 10u);
+    EXPECT_EQ(count({7858, 7858}, 0), 20u);
+    EXPECT_EQ(count(std::vector<size_t>(10, 7858), 0), 99u);
+    EXPECT_EQ(count(std::vector<size_t>(32, 7858), 0), 317u);
+
+    // With the v7 sighash record, 179 legacy bytes leave room for exactly
+    // 1,505 PQ bytes in three actions. Neither input type rounds up separately.
+    const Bytes ops(136, OP_1);
+    const std::vector<CTxIn> legacy{CTxIn(TestPrevout(0), CScript(ops.begin(), ops.end()))};
+    auto mixed = [&](size_t scriptSize) {
+        return CalculateLogicalActionCount(
+            legacy, noOutputs, 0, 0, 0, 0, {scriptSize}, 0,
+            V7_SIGHASH_INFO_SIZE, TRANSPARENT_INPUT_BYTES_PER_ACTION);
+    };
+    EXPECT_EQ(mixed(1460), 3u);
+    EXPECT_EQ(mixed(1461), 4u);
     // PQ outputs count 42 bytes each against 34-byte steps.
     for (const auto& [outputs, actions] : std::vector<std::pair<size_t, size_t>>{
              {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 7}}) {
@@ -111,7 +121,7 @@ TEST(NU8Mempool, Zip317CountsPqEntries)
 
     // A v7 transaction counts the scripts and outputs that it carries.
     for (const auto& [size, outputs, actions] : std::vector<std::tuple<size_t, size_t, size_t>>{
-             {7794, 1, 49}, {7796, 1, 50}, {7858, 1, 50}, {300, 5, 7}}) {
+             {7955, 1, 10}, {7956, 1, 11}, {7858, 1, 10}, {300, 5, 7}}) {
         const CTransaction tx = PqTransaction(size, outputs);
         ASSERT_EQ(tx.GetV7().GetShape().pq_inputs.size(), 1u);
         EXPECT_EQ(tx.GetV7().GetShape().pq_inputs[0].script_size, size);
@@ -127,9 +137,9 @@ TEST(NU8Mempool, Zip317CountsPqEntries)
     EXPECT_EQ(CalculateMempoolUnpaidActionCount(1, 800), 0u);
 }
 
-// The mempool counts 160 aggregate transparent input bytes per action at every height, in
+// The mempool counts 160 aggregate legacy transparent input bytes per action at every height, in
 // every version, and a v7 transaction adds each legacy input's 2-byte sighash record (Zakura
-// v1.9.3 `zip317::conventional_actions`). Two 160-byte legacy inputs fill two actions in v4,
+// `zip317::conventional_actions`). Two 160-byte legacy inputs fill two actions in v4,
 // and their sighash records push a v7 spend of them into a third.
 TEST(NU8Mempool, Zip317CountsLegacyInputsIn160ByteActions)
 {

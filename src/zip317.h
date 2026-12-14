@@ -18,10 +18,14 @@
 static const CAmount MARGINAL_FEE = 1000;
 static const size_t GRACE_ACTIONS = 2;
 static const size_t P2PKH_STANDARD_INPUT_SIZE = 150;
-/// The aggregate transparent input bytes that one logical action covers in Zakura's mempool at
+/// The aggregate legacy transparent input bytes that one logical action covers in Zakura's mempool at
 /// every height, and in the wallet's fees from NU8 (Common `TRANSPARENT_INPUT_BYTES_PER_ACTION`).
 /// Before NU8 the wallet divides by P2PKH_STANDARD_INPUT_SIZE.
 static const size_t TRANSPARENT_INPUT_BYTES_PER_ACTION = 160;
+/// ZIP 317 revision 3 lets PQ and legacy inputs share the last partial action.
+static const size_t PQ_INPUT_BYTES_PER_ACTION = 800;
+static_assert(PQ_INPUT_BYTES_PER_ACTION % TRANSPARENT_INPUT_BYTES_PER_ACTION == 0);
+static const size_t PQ_INPUT_DISCOUNT = PQ_INPUT_BYTES_PER_ACTION / TRANSPARENT_INPUT_BYTES_PER_ACTION;
 static const size_t P2PKH_STANDARD_OUTPUT_SIZE = 34;
 
 // Constants for block template construction.
@@ -80,14 +84,12 @@ static const size_t PQ_OUTPUT_SIZE = 8 + 1 + 1 + 32;
 /// <https://zips.z.cash/zip-0317#fee-calculation>.
 ///
 /// `pqInputScriptSizes` holds the script length of each PQ input of a v7 transaction, and
-/// `pqOutputCount` its number of PQ outputs. ZIP 317 counts a PQ input of script length L
-/// as PQ_INPUT_FIXED_SIZE + CompactSizeLen(L) + L bytes of `tx_in_total_size`, and a PQ
-/// output as PQ_OUTPUT_SIZE bytes of `tx_out_total_size`, with no signature discount
-/// (ZIP 273 "Fees"; Zakura `zip317::conventional_actions`).
+/// `pqOutputCount` its number of PQ outputs. Count each PQ input's fixed fields,
+/// CompactSize prefix and script, then divide the aggregate PQ byte count by five
+/// before combining it with the legacy inputs. Each PQ output contributes 42 bytes.
 ///
-/// `legacySighashSize` is added to `tx_in_total_size` for each input in `vin`: the
-/// V7_SIGHASH_INFO_SIZE record of a v7 input, or 0. `inputBytesPerAction` divides
-/// `tx_in_total_size`.
+/// `legacySighashSize` adds the v7 sighash record to each legacy input when applicable.
+/// `inputBytesPerAction` is 160 for NU8 and the mempool, 150 for earlier wallet estimates.
 size_t CalculateLogicalActionCount(
         const std::vector<CTxIn>& vin,
         const std::vector<CTxOut>& vout,

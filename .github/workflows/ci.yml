@@ -377,7 +377,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/zakura-nu8/bin
-          key: zakurad-c2d556542cf7c3a55189a9ed14596cb61f28b484-ubuntu-24.04
+          key: zakurad-5ccb8cc8038e1c86d5c621ca030e88461daf5fce-ubuntu-24.04
       - name: Build zakurad with NU8
         if: steps.zakurad-nu8.outputs.cache-hit != 'true'
         timeout-minutes: 90
@@ -390,7 +390,7 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal
           git init -q zakura-src
           git -C zakura-src fetch -q --depth 1 https://github.com/zakura-core/zakura.git \
-            c2d556542cf7c3a55189a9ed14596cb61f28b484
+            5ccb8cc8038e1c86d5c621ca030e88461daf5fce
           git -C zakura-src checkout -q FETCH_HEAD
           cargo build --release --locked --manifest-path zakura-src/Cargo.toml -p zakura --bin zakurad
           mkdir -p zakura-nu8/bin

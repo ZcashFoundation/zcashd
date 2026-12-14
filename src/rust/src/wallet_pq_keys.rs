@@ -20,7 +20,7 @@ use zip32::{
 
 use crate::bridge::ffi::PqDerivedKey;
 
-/// PROVISIONAL: the ZIP 333 context string for ZIP 32 registered derivation.
+/// The ZIP 333 context string for ZIP 32 registered derivation.
 pub(crate) const CONTEXT_STRING: &[u8] = b"Zcash PQ transparent keys";
 
 /// The ZIP number that roots the registered subtree.
@@ -40,8 +40,6 @@ const MAX_INDEX: u32 = (1 << 31) - 1;
 /// Why the wallet refuses to derive a PQ key.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PqKeyError {
-    /// ZIP 333 derives no Mainnet key while its context string is provisional.
-    ProvisionalMainnet,
     /// ZIP 333 enables only the external scope (0) at launch.
     Scope(u32),
     /// A ZIP 32 hardened index must be below 2^31.
@@ -63,10 +61,6 @@ pub(crate) enum PqKeyError {
 impl std::fmt::Display for PqKeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PqKeyError::ProvisionalMainnet => write!(
-                f,
-                "no Mainnet PQ key is derived while the ZIP 333 context string is provisional"
-            ),
             PqKeyError::Scope(scope) => {
                 write!(f, "ZIP 333 permits only the external scope 0, not {scope}")
             }
@@ -117,9 +111,6 @@ pub(crate) fn key_material(
     index: u32,
     mode: u8,
 ) -> Result<Zeroizing<[u8; SEED_BYTES]>, PqKeyError> {
-    if network == NetworkType::Main {
-        return Err(PqKeyError::ProvisionalMainnet);
-    }
     if scope != EXTERNAL_SCOPE {
         return Err(PqKeyError::Scope(scope));
     }
@@ -184,8 +175,7 @@ pub(crate) fn derive(
     Ok((public_key, body.0))
 }
 
-/// The Bonsai signing key at the given origin. The wallet does not sign PQ spends yet, so
-/// only [`derive`] and the test harness use it.
+/// The Bonsai signing key at the given origin.
 pub(crate) fn signing_key(
     network: NetworkType,
     seed: &[u8],
@@ -231,64 +221,80 @@ mod tests {
     // Pin the final receiver as well as the ZIP 333 material. A change to Bonsai
     // key generation can change the receiver while preserving the material.
     #[test]
-    fn regtest_receiver_commitments() {
+    fn receiver_commitments() {
         let seed: Vec<u8> = (0..64).collect();
-        // Bonsai 0.4.0-rc.2, external index zero. The reference calculation
+        // External index zero. The reference calculation
         // hashes the public key push and OP_CHECKPQSIG with ZcashIP273Script.
-        for (account, mode, expected) in [
+        for (network, account, mode, expected) in [
             (
+                "main",
+                0,
+                MODE_REGULAR,
+                "d659741335dd6f4491b300291140f389c6217afb82d7f4c4d5a764a282160074",
+            ),
+            (
+                "main",
+                0,
+                MODE_HIGH_VOLUME,
+                "5a8d260af05020612f500a7027dde3309805310a7cedafed8c7e8cc12021937f",
+            ),
+            (
+                "regtest",
                 0,
                 MODE_REGULAR,
                 "e6ed87317402c185b53480d7c8733b0b2afc658132067ec37f52f271a2fcdd7a",
             ),
             (
+                "regtest",
                 0,
                 MODE_HIGH_VOLUME,
                 "e513163c38d9e606a3b04249b8245e8234b2e45cb3f1d3b4790f1d67a3ccb534",
             ),
             (
+                "regtest",
                 1,
                 MODE_REGULAR,
                 "f3baf03c1236f253a94e240a93b36c5c28f4c299e0831b5d151864084ef89990",
             ),
             (
+                "regtest",
                 1,
                 MODE_HIGH_VOLUME,
                 "a8401a73319a82bb3f92340fbcca98fe1b943811f6882d9f1489e51aa98e1197",
             ),
         ] {
-            let key = derive_pq_key("regtest", &seed, account, 0, 0, mode).unwrap();
+            let key = derive_pq_key(network, &seed, account, 0, 0, mode).unwrap();
             let commitment = pq_single_key_commitment(&key.public_key, &key.body).unwrap();
             assert_eq!(
                 hex::encode(commitment),
                 expected,
-                "account {account}, mode {mode}"
+                "{network}, account {account}, mode {mode}"
             );
         }
     }
 
-    /// Zakura's ecosystem wallet pins this vector at `zakura/pq-keys/src/derivation.rs:225`
-    /// (wallet-libraries `38955207`): seed bytes 0 to 31, path 333' / 1' / 3' / 0' / 9',
-    /// tag [1, 0]. The BLAKE2b-256 hash covers the 60 Bonsai key-generation bytes. Testnet
-    /// and Regtest share coin type 1, so they share the material.
+    /// Compare the BLAKE2b-256 fingerprints in wallet-libraries' pq-keys vectors for
+    /// 333' / coin_type' / 3' / 0' / 9' with tag [1, 0]. Mainnet uses coin type 133.
     #[test]
     fn matches_zakura_pq_keys_vector() {
-        for network in [NetworkType::Test, NetworkType::Regtest] {
+        let main = "18e82520bec669bad757ca697a3cd0dbac45263135ff5a8ebc40a23e6e29e927";
+        let test = "9fdafed532c0836a9cf98429187ec4d91c56148e4e9a7fa210bc5f2f9f4739d6";
+        for (network, expected) in [
+            (NetworkType::Main, main),
+            (NetworkType::Test, test),
+            (NetworkType::Regtest, test),
+        ] {
             let material = key_material(network, &seed(), 3, 0, 9, MODE_REGULAR).unwrap();
             let fingerprint = blake2b_simd::Params::new()
                 .hash_length(32)
                 .hash(&material[..]);
-            assert_eq!(
-                fingerprint.to_hex().as_str(),
-                "9fdafed532c0836a9cf98429187ec4d91c56148e4e9a7fa210bc5f2f9f4739d6",
-                "{network:?}"
-            );
+            assert_eq!(fingerprint.to_hex().as_str(), expected, "{network:?}");
         }
     }
 
     #[test]
     fn refuses_invalid_origins() {
-        let net = NetworkType::Regtest;
+        let net = NetworkType::Main;
         assert_eq!(
             key_material(net, &[0; 31], 0, 0, 0, MODE_REGULAR).unwrap_err(),
             PqKeyError::Seed(zip32::registered::DerivationError::SeedInvalid)
@@ -316,15 +322,10 @@ mod tests {
             key_material(net, &seed(), 0, 0, 0, 2).unwrap_err(),
             PqKeyError::Mode(2)
         );
-        assert_eq!(
-            key_material(NetworkType::Main, &seed(), 0, 0, 0, MODE_REGULAR).unwrap_err(),
-            PqKeyError::ProvisionalMainnet
-        );
-        assert!(derive_pq_key("main", &seed(), 0, 0, 0, MODE_REGULAR).is_err());
         assert!(derive_pq_key("other", &seed(), 0, 0, 0, MODE_REGULAR).is_err());
     }
 
-    /// The public key is Common's `SigningKey::from_seed` at Bonsai rc.2, and the
+    /// The public key is Common's `SigningKey::from_seed`, and the
     /// commitment is Common's `single_key::commitment` of it.
     #[test]
     fn commitment_matches_common() {

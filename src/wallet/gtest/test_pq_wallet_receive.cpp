@@ -966,21 +966,18 @@ TEST(WalletPq, WatchWindowEdgeCases)
     EXPECT_EQ(pending1.first, 2);
     EXPECT_EQ(pending1.second, earlierHeight);
 
-    // 3. If derivation fails (Mainnet is refused by PqDeriveKey), DerivePqWatchKeys returns
-    //    false, keeps mapPqPendingWatch intact, and Unlock does not set nPqRescanHeight.
-    {
-        struct RestoreRegtest {
-            ~RestoreRegtest() { SelectParams(CBaseChainParams::REGTEST); }
-        } restoreRegtest;
-        SelectParams(CBaseChainParams::MAIN);
-        ASSERT_TRUE(wallet.Unlock(passphrase));
-    }
+    // 3. An unknown key mode prevents derivation. Unlock must preserve both pending windows.
+    auto& mode0 = wallet.mapPqAccounts.at(std::make_pair(seedFp, accountMissing0)).mode;
+    auto& mode1 = wallet.mapPqAccounts.at(std::make_pair(seedFp, account1)).mode;
+    mode0 = mode1 = static_cast<PqKeyMode>(2);
+    ASSERT_TRUE(wallet.Unlock(passphrase));
+    mode0 = mode1 = PqKeyMode::Regular;
     EXPECT_FALSE(wallet.nPqRescanHeight.has_value());
     EXPECT_EQ(wallet.mapPqKeys.count(PqKeyOrigin(seedFp, accountMissing0, 0)), 0);
     EXPECT_EQ(wallet.mapPqKeys.count(PqKeyOrigin(seedFp, account1, 1)), 0);
     EXPECT_EQ(wallet.mapPqPendingWatch.size(), 2);
 
-    // 4. Re-lock and unlock on regtest: now derivation succeeds and sets nPqRescanHeight = 0.
+    // 4. Re-lock and unlock with valid modes: now derivation succeeds and sets nPqRescanHeight = 0.
     ASSERT_TRUE(wallet.Lock());
     ASSERT_TRUE(wallet.Unlock(passphrase));
     EXPECT_EQ(wallet.mapPqKeys.count(PqKeyOrigin(seedFp, accountMissing0, 0)), 1);

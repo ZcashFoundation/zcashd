@@ -280,7 +280,7 @@ public:
 
 /**
  * Derives the ZIP 333 key at `origin` in `mode` from `seed` on `network` ("main",
- * "test" or "regtest"). Rust refuses Mainnet, an index or account at or above 2^31, and
+ * "test" or "regtest"). Rust refuses an index or account at or above 2^31, and
  * a seed outside 32 to 252 bytes, and keeps the seed and key material secret.
  */
 std::variant<PqDerivedKey, PqKeyError> PqDeriveKey(

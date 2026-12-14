@@ -110,7 +110,8 @@ Each ```TestInstance``` consists of:
 ### NU8 mining pool simulation
 
 Run [nu8_pool.py](nu8_pool.py) from the repository root with Python 3,
-a NU8 build of zcashd-compat and Zakura v1.9.3. The script starts two
+NU8 builds of zcashd-compat and [Zakura with ZIP 317 revision 3](../zcash/nu8-pins/check.py).
+The script starts two
 zcashd wallets and one local Zakura regtest node. It creates fresh data
 directories under Python's temporary directory and removes them on exit.
 The default run uses two recipients per batch. CI does not run this script.

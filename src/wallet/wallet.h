@@ -468,7 +468,7 @@ enum class WalletUAGenerationError {
     PqIndexNotIssuable,
     // The account's PQ key mode is already set to another value (wd-3).
     PqModeMismatch,
-    // Rust refused the derivation: Mainnet while ZIP 333 is provisional, or a bad seed.
+    // Rust rejected the seed or key origin.
     PqDerivationFailed
 };
 

@@ -972,8 +972,8 @@ pub(crate) mod ffi {
     #[namespace = "wallet_pq"]
     extern "Rust" {
         /// Derives the ZIP 333 key at `333' / coin_type' / account' / scope' /
-        /// index'[1, mode]`. `network` is "main", "test" or "regtest". Refuses Mainnet,
-        /// scope 1, an index or account at or above 2^31, a mode other than 0 or 1, and a
+        /// index'[1, mode]`. `network` is "main", "test" or "regtest". Refuses
+        /// nonzero scope, an index or account at or above 2^31, a mode other than 0 or 1, and a
         /// seed outside 32 to 252 bytes.
         fn derive_pq_key(
             network: &str,

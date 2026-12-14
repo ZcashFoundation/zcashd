@@ -29,8 +29,8 @@ import tomllib
 import urllib.error
 import urllib.request
 
-# Zakura's Mainnet NU8 activation (zakura-core/zakura#3008) uses Common 7.0.0-rc.1.
-ZAKURA_COMMIT = "c2d556542cf7c3a55189a9ed14596cb61f28b484"
+# Zakura with Mainnet NU8 and ZIP 317 revision 3 (zakura-core/zakura#3002), Common 7.0.0-rc.1.
+ZAKURA_COMMIT = "5ccb8cc8038e1c86d5c621ca030e88461daf5fce"
 ZAKURA_LOCK_SHA256 = "375135efd0c9549715f513c7bc135a6c832a5f7999a5dbe4e66ea3b14ab85b2b"
 ZAKURA_LOCK_URL = "https://raw.githubusercontent.com/zakura-core/zakura/{}/Cargo.lock"
 

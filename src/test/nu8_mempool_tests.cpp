@@ -475,9 +475,9 @@ BOOST_AUTO_TEST_CASE(fee_one_zatoshi_short_rejects)
     const CAmount value = 1000000;
     const auto coins = PayToPq(FundInput(0), {body}, value);
 
-    const CAmount conventional = 400 * 50;
+    const CAmount conventional = 400 * 10;
     const Spend shortSpend = SignedPqSpend(coins[0], seed, {LegacyOutput(value - conventional + 1, P2shOpTrue())}, conventional - 1);
-    BOOST_REQUIRE_EQUAL(shortSpend.tx.GetLogicalActionCount(), 50u);
+    BOOST_REQUIRE_EQUAL(shortSpend.tx.GetLogicalActionCount(), 10u);
     BOOST_CHECK_EQUAL(shortSpend.tx.GetMempoolConventionalFee(), conventional);
     int dos = -1;
     const auto reason = Submit(shortSpend.tx, &dos);
@@ -510,10 +510,10 @@ BOOST_AUTO_TEST_CASE(marginal_fee_of_400_accepts)
 
     for (const CAmount perAction : {400, 999, 1000}) {
         BOOST_TEST_CONTEXT("per action " << perAction) {
-            // B1: a single-key PQ spend, 50 actions.
-            const CAmount b1Fee = perAction * 50;
+            // B1: a single-key PQ spend, 10 actions.
+            const CAmount b1Fee = perAction * 10;
             const Spend b1 = SignedPqSpend(pq[0], seed, {LegacyOutput(value - b1Fee, P2shOpTrue())}, b1Fee);
-            BOOST_CHECK_EQUAL(b1.tx.GetLogicalActionCount(), 50u);
+            BOOST_CHECK_EQUAL(b1.tx.GetLogicalActionCount(), 10u);
             BOOST_CHECK_EQUAL(Submit(b1.tx).value_or("accepted"), "accepted");
             Evict(b1.tx);
 
