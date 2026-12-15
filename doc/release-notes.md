@@ -5,9 +5,33 @@ Notable changes
 ===============
 
 The sections below that are new since zebra-compat-v1.3.0 come from the
-upstream valargroup releases v1.3.1 to v1.4.0. Where they name a version from
+upstream valargroup releases v1.3.1 to v1.4.1. Where they name a version from
 v1.3.1 to v1.3.6, they mean one of those upstream releases, none of which was
 published as a zebra-compat release.
+
+Changes since zebra-compat-v1.4.0
+---------------------------------
+
+This release changes PQ transparent wallet behaviour and the release file
+names. It has no consensus changes. The wallet changes matter only to sidecar
+wallets that use PQ addresses.
+
+- **PQ change goes to index 0.** PQ transparent change now always returns to
+  the account's PQ address at index 0. zebra-compat-v1.4.0 sent it to the
+  lowest index among the coins being spent.
+- **`z_getaddressforaccount` issues only PQ index 0.** It no longer issues a
+  new PQ address after a payment to the previous one settles. Pass
+  `diversifier_index` 0 to show the address again. Higher indices that the
+  wallet already issued can still be shown.
+- **New `-recoverlegacypq` option.** Use it once after restoring a backup that
+  might lack PQ addresses issued above index 0 by zebra-compat-v1.4.0. It
+  implies `-rescan`. See "Recovering older PQ addresses" below.
+- **Release files are named `zcashd-zebra-compat-*`.** The
+  zebra-compat-v1.4.0 files were named `zcashd-zakura-compat-*`. Update any
+  script that downloads them by name.
+
+The wallet changes follow a clarification of ZIP 333 that was still under review
+when this release was prepared ([zcash/zips#1577](https://github.com/zcash/zips/pull/1577)).
 
 Linux binary platform requirements
 ----------------------------------
