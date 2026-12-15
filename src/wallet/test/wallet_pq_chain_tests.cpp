@@ -321,7 +321,7 @@ BOOST_FIXTURE_TEST_SUITE(wallet_pq_chain_tests, WalletPqChainSetup)
 // before PQ use re-derives index 0 and rescans. The rescan extends the watch window when
 // it passes the settled payment to index 0, so it also finds the later payment to index 1,
 // and the spend of the first coin.
-BOOST_AUTO_TEST_CASE(rescan_extends_window)
+BOOST_AUTO_TEST_CASE(legacy_recovery_rescan_extends_window)
 {
     Fund();
     CWallet& original = NewWallet();
@@ -342,6 +342,7 @@ BOOST_AUTO_TEST_CASE(rescan_extends_window)
     Mine({});
 
     CWallet& restored = NewWallet(original.GetMnemonicSeed());
+    restored.recoverLegacyPq = true;
     BOOST_CHECK(IssuePq(restored, 0) == c0);
     BOOST_CHECK(PqCoins(restored).empty());
     Scan(restored, 1);
@@ -431,6 +432,7 @@ BOOST_AUTO_TEST_CASE(unlock_rescans_for_new_keys)
 {
     Fund();
     CWallet& wallet = NewWallet();
+    wallet.recoverLegacyPq = true;
     // EncryptWallet rewrites the wallet file outside the mock database, in the working
     // directory; remove it afterwards.
     struct RemoveFile {
@@ -495,6 +497,7 @@ BOOST_AUTO_TEST_CASE(locked_restart_recovers_missed_pq_payment)
 
     {
         auto wallet = std::make_unique<CWallet>(Params(), walletFile);
+        wallet->recoverLegacyPq = true;
         bool firstRun;
         BOOST_REQUIRE_EQUAL(wallet->LoadWallet(firstRun), DB_LOAD_OK);
         {
@@ -536,6 +539,7 @@ BOOST_AUTO_TEST_CASE(locked_restart_recovers_missed_pq_payment)
     // Reload: in-memory mapPqPendingWatch and nPqRescanHeight are empty, while LoadCaches
     // has restored coin0 from the persisted v7 wallet transaction.
     auto reloaded = std::make_unique<CWallet>(Params(), walletFile);
+    reloaded->recoverLegacyPq = true;
     bool firstRun;
     BOOST_REQUIRE_EQUAL(reloaded->LoadWallet(firstRun), DB_LOAD_OK);
     reloaded->nTimeFirstKey = 1;
@@ -638,10 +642,11 @@ BOOST_AUTO_TEST_CASE(reload_persists_pq_coins_and_spends)
 // CWallet::ChainTip notification path: caches nPqNextWatchHeight to skip cs_main until an
 // unsettled PQ payment reaches PQ_WATCH_SETTLEMENT_DEPTH, derives index 1 automatically at
 // depth 100, and resets nPqNextWatchHeight on block disconnect.
-BOOST_AUTO_TEST_CASE(chain_tip_advances_watch_window)
+BOOST_AUTO_TEST_CASE(legacy_recovery_chain_tip_advances_watch_window)
 {
     Fund();
     CWallet& wallet = NewWallet();
+    wallet.recoverLegacyPq = true;
     struct ScopedValidationInterface {
         CWallet* w;
         explicit ScopedValidationInterface(CWallet* wIn) : w(wIn) { RegisterValidationInterface(w); }

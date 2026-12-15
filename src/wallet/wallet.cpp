@@ -1308,8 +1308,11 @@ void CWallet::UpdatePqWatchWindow(bool recordRescanHeight)
         if (key.first != seedFp) continue;
         std::map<uint32_t, int> depths;
         while (true) {
-            depths = GetPqPaymentDepths(key.second);
-            uint32_t windowEnd = PqWindowEnd(depths, PQ_WATCH_SETTLEMENT_DEPTH);
+            uint32_t windowEnd = PQ_EXTERNAL_WINDOW;
+            if (recoverLegacyPq) {
+                depths = GetPqPaymentDepths(key.second);
+                windowEnd = LegacyPqWindowEnd(depths, PQ_WATCH_SETTLEMENT_DEPTH);
+            }
             // The payment that moved the window over the first missing key is at one of the W
             // indices below it. Payments to the missing keys follow the deepest of those.
             uint32_t firstMissing = 0;
@@ -1502,38 +1505,26 @@ WalletUAGenerationResult CWallet::GeneratePqAddress(
     }
     PqKeyMode mode = pqAccount.has_value() ? pqAccount.value().mode : pqMode.value_or(PqKeyMode::Regular);
 
-    // ZIP 333 "Window": issue below the end of the window at the issue depth (wd-5).
-    uint32_t windowEnd = PqWindowEnd(GetPqPaymentDepths(accountId), PQ_ISSUE_SETTLEMENT_DEPTH);
-
-    uint32_t index;
+    // A caller must explicitly request reuse. Previously issued higher indices
+    // can still be displayed, but even recovery cannot issue a new one.
+    constexpr uint32_t index = 0;
     if (j.has_value()) {
         auto requested = j.value().ToTransparentChildIndex();
         if (!requested.has_value()) {
             return WalletUAGenerationError::PqIndexNotIssuable;
         }
-        index = requested.value();
-        // An issued address is shown again on request (wd-6).
-        auto shown = GetIssuedPqAddress(PqKeyOrigin(seedFp, accountId, index));
+        auto shown = GetIssuedPqAddress(PqKeyOrigin(seedFp, accountId, requested.value()));
         if (shown.has_value()) {
-            return std::make_pair(shown.value(), diversifier_index_t(index));
+            return std::make_pair(shown.value(), j.value());
         }
-        if (index >= windowEnd) {
+        if (requested.value() != index) {
             return WalletUAGenerationError::PqIndexNotIssuable;
         }
     } else {
-        // The lowest unissued index below the end of the window.
-        std::optional<uint32_t> next;
-        for (uint32_t i = 0; i < windowEnd; i++) {
-            auto record = mapPqKeys.find(PqKeyOrigin(seedFp, accountId, i));
-            if (record == mapPqKeys.end() || !record->second.issued) {
-                next = i;
-                break;
-            }
-        }
-        if (!next.has_value()) {
+        auto record = mapPqKeys.find(PqKeyOrigin(seedFp, accountId, index));
+        if (record != mapPqKeys.end() && record->second.issued) {
             return WalletUAGenerationError::PqNoNewReceiver;
         }
-        index = next.value();
     }
 
     auto seed = GetMnemonicSeed();
@@ -2361,7 +2352,7 @@ void CWallet::ChainTip(const CBlockIndex *pindex,
             RunSaplingMigration(pindex->nHeight);
         }
 
-        // A PQ payment may have reached the watch settlement depth (ZIP 333 "Window").
+        // Check for missing initial keys or a newly settled payment during recovery.
         // Only take cs_main when a PQ account has a watch-window update due at or before
         // this block height.
         bool checkPqWatchWindow = false;
@@ -5950,8 +5941,7 @@ std::optional<int> CWallet::ScanForWalletTransactions(
             }
         }
 
-        // The wallet may already hold settled PQ payments whose next keys it does not
-        // watch yet.
+        // Derive any missing initial keys before reading the first block.
         UpdatePqWatchWindow();
 
         // Create a rescan-specific batch scanner for the wallet.
@@ -5989,9 +5979,9 @@ std::optional<int> CWallet::ScanForWalletTransactions(
                     pqPayment |= tx.IsV7();
                 }
             }
-            // A rescan extends the watch window at each payment it finds that has settled,
-            // so the blocks after it are scanned for the next key (ZIP 333 "Window"; wd-21).
-            if (pqPayment) {
+            // Earlier accounts may have received funds on the next key in a
+            // later block. Derive it before continuing the recovery scan.
+            if (recoverLegacyPq && pqPayment) {
                 UpdatePqWatchWindow();
             }
 
@@ -7882,6 +7872,7 @@ std::string CWallet::GetWalletHelpString(bool showDebug)
                                                               "If the transaction is less than 1000 bytes then the fee rate is applied as though it were 1000 bytes. When this option is not set, "
                                                               "the ZIP 317 fee calculation is used."),
                                                             CURRENCY_UNIT));
+    strUsage += HelpMessageOpt("-recoverlegacypq", _("Rescan for higher PQ transparent indices issued under the earlier ZIP 333 draft (implies -rescan). Omit on normal restarts."));
     strUsage += HelpMessageOpt("-rescan", _("Rescan the block chain for missing wallet transactions on startup"));
     strUsage += HelpMessageOpt("-salvagewallet", _("Attempt to recover private keys from a corrupt wallet on startup (implies -rescan)"));
     strUsage += HelpMessageOpt("-spendzeroconfchange", strprintf(_("Spend unconfirmed change when sending transactions (default: %u)"), DEFAULT_SPEND_ZEROCONF_CHANGE));
@@ -7931,6 +7922,7 @@ bool CWallet::InitLoadWallet(const CChainParams& params, bool clearWitnessCaches
     int64_t nStart = GetTimeMillis();
     bool fFirstRun = true;
     CWallet *walletInstance = new CWallet(params, walletFile);
+    walletInstance->recoverLegacyPq = GetBoolArg("-recoverlegacypq", false);
     DBErrors nLoadWalletRet = walletInstance->LoadWallet(fFirstRun);
     if (nLoadWalletRet != DB_LOAD_OK)
     {

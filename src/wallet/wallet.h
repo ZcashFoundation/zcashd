@@ -461,10 +461,9 @@ enum class WalletUAGenerationError {
     WalletEncrypted,
     // A PQ address holds only "pq" and "orchard" receivers (ZIP 333 "Unified Addresses").
     PqReceiverTypes,
-    // The issue window has no unissued index: a new PQ receiver waits until a payment to
-    // the last one settles (ZIP 333 "Window"; wd-5, wd-6).
+    // Key zero is already issued. Reuse requires an explicit index.
     PqNoNewReceiver,
-    // The requested PQ index is at or past the end of the issue window.
+    // The requested higher index was never issued.
     PqIndexNotIssuable,
     // The account's PQ key mode is already set to another value (wd-3).
     PqModeMismatch,
@@ -1561,6 +1560,8 @@ public:
     std::optional<int> nPqRescanHeight;
     //! The signatures that each PQ key has published (wd-13; `pqsigcount` records).
     std::map<PqKeyOrigin, uint64_t> mapPqSigCounts;
+    //! Opt in for this recovery session only. Never widens address issuance.
+    bool recoverLegacyPq = false;
     //! Earliest chain height at which `ChainTip` may need to run `UpdatePqWatchWindow`,
     //! or `std::nullopt` when no tracked PQ coin can advance any account's watch window.
     //! Reset to `0` whenever PQ accounts, keys, coins, or the chain tip change via disconnect.
@@ -1990,7 +1991,7 @@ public:
     //! address instead: a Revision 2 address that holds the PQ receiver of key j, where j
     //! is the diversifier index, and always pairs with the account's Orchard receiver at j
     //! unless another address at j has already shown Orchard. `pqMode` sets the account's
-    //! key mode at its first PQ derivation.
+    //! key mode at its first PQ derivation. Only index zero can be newly issued.
     WalletUAGenerationResult GenerateUnifiedAddress(
         const libzcash::AccountId& accountId,
         const std::set<libzcash::ReceiverType>& receivers,
@@ -2057,10 +2058,9 @@ public:
         std::optional<libzcash::AccountId> account = std::nullopt,
         bool includeLocked = true) const;
 
-    //! ZIP 333 "Window" (nu8-229, wd-5): derives and watches every external key below the
-    //! watch window end of each PQ account, at settlement depth
-    //! `PQ_WATCH_SETTLEMENT_DEPTH`. A locked wallet queues the derivation for its next
-    //! unlock. When `recordRescanHeight` is true, records the earliest payment height in
+    //! Watch external index zero and retain all stored keys. Only earlier-draft
+    //! recovery extends the window after settlement. A locked wallet queues any
+    //! missing keys for its next unlock. When `recordRescanHeight` is true, records the earliest payment height in
     //! `nPqRescanHeight` for each account where a key is derived. `ChainTip`,
     //! `ScanForWalletTransactions`, `InitLoadWallet`, and `RescanForPqWatchKeys` call this.
     void UpdatePqWatchWindow(bool recordRescanHeight = false);

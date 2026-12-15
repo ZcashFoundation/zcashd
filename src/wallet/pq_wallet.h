@@ -43,13 +43,7 @@ static const size_t PQ_PUBLIC_KEY_BYTES = 40;
 /** ZIP 333 `W_external` (wd-6; wallet-libraries `PQ_KEY_WINDOW`). */
 static const uint32_t PQ_EXTERNAL_WINDOW = 1;
 
-/**
- * The settlement depth at which the wallet issues the next external index (wd-5). Zakura's
- * ecosystem wallet settles at 1,000 blocks, Zakura's `MAX_BLOCK_REORG_HEIGHT`.
- */
-static const int PQ_ISSUE_SETTLEMENT_DEPTH = 1000;
-
-/** The settlement depth of ZIP 333 "Window", at which the wallet watches (im-wallet-3). */
+/** Settlement depth used only to recover addresses from the earlier ZIP 333 draft. */
 static const int PQ_WATCH_SETTLEMENT_DEPTH = 100;
 
 /**
@@ -301,16 +295,9 @@ std::variant<uint256, PqKeyError> PqCommitSingleKey(
 /** Runs `PqCommitSingleKey` on a derived key and returns its unissued record. */
 std::variant<PqKeyRecord, PqKeyError> PqCommitKey(const PqDerivedKey& key);
 
-/**
- * ZIP 333 "Window": starting at index 0, while a settled payment lands in
- * [start, start + W), move start past it. Returns start + W, the end of the window.
- *
- * `paymentDepths` maps each external index that has received a payment to the depth of
- * its deepest payment. A payment is settled at `settlementDepth` or deeper. The wallet
- * issues below the end at depth `PQ_ISSUE_SETTLEMENT_DEPTH` and watches below the end at
- * depth `PQ_WATCH_SETTLEMENT_DEPTH`.
- */
-uint32_t PqWindowEnd(
+/** Earlier ZIP 333 recovery only. Advance past the highest settled index in each
+ * window until no settled payment remains in the window. */
+uint32_t LegacyPqWindowEnd(
     const std::map<uint32_t, int>& paymentDepths,
     int settlementDepth,
     uint32_t windowSize = PQ_EXTERNAL_WINDOW);
