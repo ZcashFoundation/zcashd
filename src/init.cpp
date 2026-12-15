@@ -948,6 +948,10 @@ void InitParameterInteraction()
             LogPrintf("%s: parameter interaction: -zapwallettxes=<mode> -> setting -rescan=1\n", __func__);
     }
 
+    if (GetBoolArg("-recoverlegacypq", false)) {
+        SoftSetBoolArg("-rescan", true);
+    }
+
     // disable walletbroadcast and whitelistrelay in blocksonly mode
     if (GetBoolArg("-blocksonly", DEFAULT_BLOCKSONLY)) {
         if (SoftSetBoolArg("-whitelistrelay", false))
@@ -970,7 +974,7 @@ bool ValidateZcashdSidecarPeerLock(std::string* error)
     const std::vector<std::string>& connect = mapMultiArgs["-connect"];
 
     if (connect.size() != 1 || connect[0].empty() || connect[0] == "0") {
-        *error = _("This zcashd sidecar build must be started with exactly one -connect=<zakura-address> peer.");
+        *error = _("This zcashd sidecar build must be started with exactly one -connect=<zebra-address> peer.");
         return false;
     }
 
@@ -982,7 +986,7 @@ bool ValidateZcashdSidecarPeerLock(std::string* error)
     for (const std::string& option : forbiddenPeerOptions) {
         if (mapArgs.count(option) || !mapMultiArgs[option].empty()) {
             *error = strprintf(
-                _("This zcashd sidecar build refuses %s because it must peer only with the single -connect Zakura node."),
+                _("This zcashd sidecar build refuses %s because it must peer only with the single -connect Zebra node."),
                 option);
             return false;
         }
@@ -1163,6 +1167,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     std::string sidecarPeerLockError;
     if (!ValidateZcashdSidecarPeerLock(&sidecarPeerLockError)) {
         return InitError(sidecarPeerLockError);
+    }
+
+    if (GetBoolArg("-recoverlegacypq", false) && !GetBoolArg("-rescan", false)) {
+        return InitError(_("-recoverlegacypq requires -rescan."));
     }
 
     // if using block pruning, then disable txindex

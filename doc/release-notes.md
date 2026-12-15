@@ -5,9 +5,33 @@ Notable changes
 ===============
 
 The sections below that are new since zebra-compat-v1.3.0 come from the
-upstream valargroup releases v1.3.1 to v1.4.0. Where they name a version from
+upstream valargroup releases v1.3.1 to v1.4.1. Where they name a version from
 v1.3.1 to v1.3.6, they mean one of those upstream releases, none of which was
 published as a zebra-compat release.
+
+Changes since zebra-compat-v1.4.0
+---------------------------------
+
+This release changes PQ transparent wallet behaviour and the release file
+names. It has no consensus changes. The wallet changes matter only to sidecar
+wallets that use PQ addresses.
+
+- **PQ change goes to index 0.** PQ transparent change now always returns to
+  the account's PQ address at index 0. zebra-compat-v1.4.0 sent it to the
+  lowest index among the coins being spent.
+- **`z_getaddressforaccount` issues only PQ index 0.** It no longer issues a
+  new PQ address after a payment to the previous one settles. Pass
+  `diversifier_index` 0 to show the address again. Higher indices that the
+  wallet already issued can still be shown.
+- **New `-recoverlegacypq` option.** Use it once after restoring a backup that
+  might lack PQ addresses issued above index 0 by zebra-compat-v1.4.0. It
+  implies `-rescan`. See "Recovering older PQ addresses" below.
+- **Release files are named `zcashd-zebra-compat-*`.** The
+  zebra-compat-v1.4.0 files were named `zcashd-zakura-compat-*`. Update any
+  script that downloads them by name.
+
+The wallet changes follow a clarification of ZIP 333 that was still under review
+when this release was prepared ([zcash/zips#1577](https://github.com/zcash/zips/pull/1577)).
 
 Linux binary platform requirements
 ----------------------------------
@@ -109,23 +133,33 @@ Wallet changes from NU8:
   key and returns a Revision 2 Unified Address that holds its PQ receiver, and
   optionally an Orchard receiver. The optional fourth argument `pq_key_mode`
   chooses `"regular"` (the default) or `"high-volume"` keys; an account's first
-  PQ address fixes the mode. The wallet issues a new PQ address only after a
-  payment to the previous one settles. `z_listunifiedreceivers` returns the PQ
+  PQ address fixes the mode. The wallet issues only external index 0. Request
+  that index explicitly to reuse the address. Previously issued higher indices
+  can still be displayed. `z_listunifiedreceivers` returns the PQ
   receiver as a PQ lookup string, and `listaddresses` and `z_listaccounts` list
   PQ addresses. `z_listaddresses` still lists no Unified Address.
-- **PQ balances.** The wallet detects payments to its PQ keys and watches the
-  ZIP 333 window of keys after the last settled payment. `z_getbalanceforaccount`
+- **PQ balances.** The wallet watches index 0 and all previously stored keys.
+  Settlement alone never requires another key or an unlock. `z_getbalanceforaccount`
   adds a `"pq"` pool, `z_gettotalbalance` adds `"pq"` once the wallet has
   derived a PQ key, `z_listunspent` lists PQ coins with `"pool": "pq"`, and
   `z_viewtransaction` and `gettransaction` (`"pqdetails"`) show PQ inputs and
   outputs. The legacy RPCs (`getbalance`, `listunspent`) and the
   `"transparent"`, `"private"` and `"total"` balances leave PQ coins out. A PQ
   coinbase coin is spendable at depth 100.
+- **Recovering older PQ addresses.** For a backup that might lack higher
+  indices issued by an earlier wallet, first restore each account and its
+  original PQ key mode, including index 0. Start with `-recoverlegacypq` on
+  an unpruned node. This implies `-rescan` and searches one key past each
+  consecutive payment with at least 100 confirmations. Unlock encrypted wallets
+  to finish discovery. Keep the option on if recovery is interrupted, then omit
+  it on subsequent starts. All derived keys remain watched. The seed alone
+  cannot tell you which indices were issued.
 - **PQ sends (ZIP 248, ZIP 273, ZIP 274).** `z_sendmany` pays PQ addresses and
   PQ lookup strings, and spends PQ coins from a PQ address; `z_mergetoaddress`
   merges the PQ coins of one account into one of its PQ addresses. Ironwood
   notes can pay PQ receivers, and a PQ coin that pays a Unified Address with PQ
-  and Orchard receivers pays the Orchard receiver in Ironwood. Change from a PQ
+  and Orchard receivers pays the Orchard receiver in Ironwood. PQ transparent change returns to the issued
+  index 0 of a spent account, even for historical inputs. Change from a PQ
   coinbase coin goes to the account's Ironwood address, and `z_shieldcoinbase`
   shields PQ coinbase into Ironwood. The wallet builds a v7 transaction only
   when a send has a PQ input or output. Every other send stays v5 or v6.
@@ -465,16 +499,16 @@ P2P sidecar hard-lock
 ---------------------
 
 This compatibility build is intended to run as a wallet/RPC sidecar behind
-Zakura. It now refuses to start unless exactly one `-connect=<zakura-address>`
+Zebra. It now refuses to start unless exactly one `-connect=<zebra-address>`
 peer is configured, never opens a P2P listener, and rejects `-addnode`,
 `-seednode`, `-bind`, and `-whitebind`. The `addnode` RPC is not registered and
 returns `Method not found`.
 
 This makes the sidecar's P2P isolation a binary guarantee. Zcashd can only dial
-the single Zakura peer supplied at startup, and no public peer can connect
+the single Zebra peer supplied at startup, and no public peer can connect
 inbound to zcashd.
 
-After publishing this sidecar release, update Zakura's pinned compatibility
+After publishing this sidecar release, update Zebra's pinned compatibility
 manifest and installer checksums to this build.
 
 Configured Testnet options (testing only)

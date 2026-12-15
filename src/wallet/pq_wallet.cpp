@@ -86,7 +86,7 @@ std::variant<PqDerivedKey, PqKeyError> PqDeriveKey(
     }
 }
 
-uint32_t PqWindowEnd(
+uint32_t LegacyPqWindowEnd(
     const std::map<uint32_t, int>& paymentDepths,
     int settlementDepth,
     uint32_t windowSize)

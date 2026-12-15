@@ -245,6 +245,20 @@ public:
         return PqKeyOrigin(wallet.GetMnemonicHDChain().value().GetSeedFingerprint(), account, index);
     }
 
+    // Load a key and issuance record from an earlier wallet without allowing
+    // the current wallet to issue a new higher index.
+    void LoadHistoricalReceiver()
+    {
+        LOCK2(cs_main, wallet.cs_wallet);
+        const auto origin = Origin(1);
+        auto derived = PqDeriveKey(Params().NetworkIDString(), wallet.GetMnemonicSeed().value(),
+                                   origin, PqKeyMode::Regular);
+        ASSERT_TRUE(std::holds_alternative<PqDerivedKey>(derived));
+        auto added = wallet.AddPqKey(std::get<PqDerivedKey>(derived));
+        ASSERT_TRUE(std::holds_alternative<PqKeyRecord>(added));
+        ASSERT_TRUE(wallet.LoadPqIssued(origin, PqIssuance(true)));
+    }
+
     /** Mines `tx` and syncs it into the wallet. */
     void MineAndSync(const CTransaction& tx, int confirmations = 1)
     {
@@ -449,6 +463,23 @@ TEST(WalletPqSpend, Case185IronwoodNotesToPqReceiver)
 TEST(WalletPqSpend, Case186SaplingNotesToPqReceiver)
 {
     GTEST_SKIP() << "Covered by qa/rpc-tests/wallet_pq_spend.py with zakurad (iw6-4).";
+}
+
+TEST(WalletPqSpend, HistoricalInputReturnsChangeToIssuedIndexZero)
+{
+    PqSpend s;
+    const auto zero = s.IssuePq(0).GetPqReceiver().value().commitment;
+    s.LoadHistoricalReceiver();
+    auto fund = s.FundPq(1, {1000000});
+    CKeyID to(uint160(ParseHex("0102030405060708090a0b0c0d0e0f1011121314")));
+    auto sent = s.Send(s.PqSelector(1), Pay(to, 200000));
+    ASSERT_TRUE(sent.tx.has_value()) << sent.error;
+    s.Verify(sent.tx.value());
+    ASSERT_EQ(sent.tx->GetPqPrevouts().size(), 1);
+    EXPECT_EQ(sent.tx->GetPqPrevouts()[0].hash, fund.GetHash());
+    auto outputs = sent.tx->GetPqOutputs();
+    ASSERT_EQ(outputs.size(), 1);
+    EXPECT_EQ(ParsePqOutputScript(outputs[0].scriptPubKey).value().commitment, zero);
 }
 
 // case-187 (nu8-180, nu8-189, nu8-350): one PQ coin pays a P2PKH address. One PQ input
@@ -838,7 +869,7 @@ TEST(WalletPqSpend, Case194ShieldPqCoinbase)
 
 // IterateLimit must re-resolve change when a later fee iteration pulls in a PQ coinbase
 // coin (switching change to Ironwood and updating the fee if an Ironwood bundle is added)
-// or a lower-index PQ coin (switching PQ change to the lowest spent index).
+// or a lower-index PQ coin (keeping change at index zero).
 TEST(WalletPqSpend, IterateLimitReResolvesChangeForPqCoinbaseAndLowerIndex)
 {
     {
@@ -879,12 +910,11 @@ TEST(WalletPqSpend, IterateLimitReResolvesChangeForPqCoinbaseAndLowerIndex)
         EXPECT_EQ(regtest.tx->GetIronwoodBundle().GetValueBalance(), -(300005000 - 200000000 - regtest.fee));
     }
 
-    // Pulling in a lower-index PQ coin on iteration 2 updates PQ change to the lowest origin.
+    // Adding a lower-index coin on iteration two keeps PQ change at index zero.
     {
         PqSpend s;
-        // Settle a smaller coin at index 0 so the ZIP 333 window opens index 1, then fund
-        // a larger coin at index 1 that iteration 1 selects alone (largest-first).
-        s.FundPq(0, {100000000}, PQ_ISSUE_SETTLEMENT_DEPTH);
+        s.FundPq(0, {100000000});
+        s.LoadHistoricalReceiver();
         s.FundPq(1, {200005000});
         CKeyID p2pkh = CKeyID(uint160(ParseHex("8182838485868788898a8b8c8d8e8f9091929394")));
         auto sent = s.Send(s.PqSelector(), Pay(p2pkh, 200000000));
@@ -1222,8 +1252,8 @@ TEST(WalletPqSpend, FeeCountsPqSizes)
 TEST(WalletPqSpend, SignCountFlushedBeforeCommit)
 {
     PqSpend s("wallet_pq_sigcount.dat");
-    // Settle index 0 to PQ_ISSUE_SETTLEMENT_DEPTH so ZIP 333 allows issuing index 1.
-    auto fund0 = s.FundPq(0, {1000000}, PQ_ISSUE_SETTLEMENT_DEPTH);
+    auto fund0 = s.FundPq(0, {1000000});
+    s.LoadHistoricalReceiver();
     auto fund1 = s.FundPq(1, {1000000});
     CKeyID to = CKeyID(uint160(ParseHex("9192939495969798999a9b9c9d9e9fa0a1a2a3a4")));
     auto sent = s.Send(s.PqSelector(), Pay(to, 1500000));
@@ -1300,8 +1330,7 @@ TEST(WalletPqSpend, SelectedPqCoinsAreLocked)
 }
 
 // IterateLimit must never retain a stale change address when later iterations pull in PQ
-// inputs: legacy -> PQ must route change to the spent PQ key (not P2PKH), pulling a
-// lower-index PQ key must route change to the lowest spent index, and Sapling -> PQ with
+// inputs. PQ change must go to index zero even if selection changes. Sapling -> PQ with
 // sub-dust change (1..54 zatoshis) must absorb change into the fee instead of keeping
 // Sapling change and failing ZIP 219.
 TEST(WalletPqSpend, IterateLimitRefreshesPqChangeAddress)
@@ -1345,12 +1374,12 @@ TEST(WalletPqSpend, IterateLimitRefreshesPqChangeAddress)
 
     // 2. Higher-index to lower-index PQ key transition: iteration 1 selects the larger
     // coin at index 1 (200,000); fee jump to 10,000 pulls in index 0 (100,000). Change
-    // MUST go to index 0 (lowest spent origin), not index 1.
+    // must still go to index zero.
     {
         PqSpend s("wallet_pq_iter_index.dat");
         auto pq0 = s.IssuePq(0).GetPqReceiver().value().commitment;
-        // Settle index 0 to PQ_ISSUE_SETTLEMENT_DEPTH so ZIP 333 allows issuing index 1.
-        s.FundPq(0, {100000}, PQ_ISSUE_SETTLEMENT_DEPTH);
+        s.FundPq(0, {100000});
+        s.LoadHistoricalReceiver();
         s.FundPq(1, {200000});
         auto sent = s.Send(s.PqSelector(), Pay(to, 191000));
         ASSERT_TRUE(sent.tx.has_value()) << sent.error;
@@ -1405,11 +1434,11 @@ TEST(WalletPqSpend, ShieldedOnlyStripsPqReceiver)
             s.account, {ReceiverType::Orchard}, diversifier_index_t(0));
         ASSERT_NE(std::get_if<AddressAndIndex>(&orchardOnly), nullptr);
     }
-    // Settle index 0 to PQ_ISSUE_SETTLEMENT_DEPTH so ZIP 333 allows issuing index 1 with Orchard.
-    s.FundPq(0, {1000000}, PQ_ISSUE_SETTLEMENT_DEPTH);
+    s.FundPq(0, {1000000});
 
     UnifiedAddress pqOnly = s.IssuePq(0, {ReceiverType::PQ});
     ASSERT_EQ(pqOnly.GetKnownReceiverTypes(), std::set<ReceiverType>({ReceiverType::PQ}));
+    s.LoadHistoricalReceiver();
     UnifiedAddress orchardAndPq = s.IssuePq(1, {ReceiverType::Orchard, ReceiverType::PQ});
     ASSERT_EQ(
         orchardAndPq.GetKnownReceiverTypes(),

@@ -171,6 +171,8 @@ int Build(
                 throw MalformedRequest(std::get<PqKeyError>(record).message);
             }
             wallet.LoadPqKey(std::get<PqKeyRecord>(record));
+            // PQ change goes only to an issued index 0.
+            wallet.LoadPqIssued(origin, PqIssuance());
             if (index < a.signatureCounts.size()) {
                 wallet.LoadPqSigCount(origin, a.signatureCounts[index]);
             }

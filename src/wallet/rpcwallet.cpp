@@ -3071,12 +3071,15 @@ UniValue z_listunspent(const UniValue& params, bool fHelp)
         auto addr = pwalletMain->GetPaymentAddressForRecipient(coin.outpoint.hash, receiver);
         obj.pushKV("address", keyIO.EncodePaymentAddress(addr.first));
         obj.pushKV("amount", ValueFromAmount(coin.value));
-        // As for a Sapling note, a coin is change if its transaction spends a PQ coin of
-        // the same key.
+        // New change returns to index zero, even when spending a historical
+        // higher index. Recognize older same-key change as well.
         bool change = false;
         for (const COutPoint& prevout : coin.wtx->GetPqPrevouts()) {
             auto spent = pwalletMain->GetPqCoin(prevout);
-            if (spent.has_value() && spent.value().second == coin.origin) {
+            if (!spent.has_value()) continue;
+            const auto& origin = spent->second;
+            if (origin.seedFp == coin.origin.seedFp && origin.account == coin.origin.account &&
+                (coin.origin.index == 0 || origin.index == coin.origin.index)) {
                 change = true;
                 break;
             }
@@ -3458,9 +3461,8 @@ UniValue z_getaddressforaccount(const UniValue& params, bool fHelp)
             "\nholds \"p2pkh\" or \"sapling\", and always pairs with the account's \"orchard\""
             "\nreceiver at the same diversifier index unless another address at that index has"
             "\nalready shown Orchard (even if only [\"pq\"] was requested), so check"
-            "\n\"receiver_types\" in the result. The wallet issues a new PQ receiver only after a"
-            "\npayment to the previous one settles; until then this returns an error. Passing the"
-            "\ndiversifier_index of an issued PQ address shows that address again. Reusing one"
+            "\n\"receiver_types\" in the result. The wallet issues only PQ index 0."
+            "\nPassing the diversifier_index of an issued PQ address shows it again. Reusing one"
             "\nPQ address links its payments publicly on the chain.\n"
             "\nArguments:\n"
             "1. account            (numeric, required) The account number.\n"
@@ -3606,13 +3608,13 @@ UniValue z_getaddressforaccount(const UniValue& params, bool fHelp)
                     strErr = "Error: a \"pq\" address can hold only the \"pq\" and \"orchard\" receiver types.";
                     break;
                 case WalletUAGenerationError::PqNoNewReceiver:
-                    strErr = "Error: no new PQ receiver is available. A new PQ receiver needs a settled "
-                             "payment to the last one; pass its diversifier_index to show it again.";
+                    strErr = "Error: no new PQ receiver is available. Pass diversifier_index 0 to show "
+                             "the original address again.";
                     break;
                 case WalletUAGenerationError::PqIndexNotIssuable:
                     strErr = tfm::format(
-                        "Error: diversifier index %s is not an issued PQ index, and the wallet issues "
-                        "no new PQ receiver at it before a payment to the previous one settles.",
+                        "Error: diversifier index %s is not an issued PQ index. "
+                        "Only index 0 can be newly issued.",
                         params[2].getValStr());
                     break;
                 case WalletUAGenerationError::PqModeMismatch:
