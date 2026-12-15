@@ -306,7 +306,7 @@ TEST(WalletPqAddress, OrchardOnlyIfUnshown)
               WalletUAGenerationError::PqReceiverTypes);
 }
 
-TEST(WalletPqAddress, NoNewReceiverBeforeSettlement)
+TEST(WalletPqAddress, OnlyIndexZeroCanBeIssued)
 {
     RegtestNU5 regtest;
     CWallet wallet(Params());
@@ -317,7 +317,7 @@ TEST(WalletPqAddress, NoNewReceiverBeforeSettlement)
     auto first = ExpectAddress(wallet.GenerateUnifiedAddress(account, {ReceiverType::PQ}));
     EXPECT_EQ(first.second, diversifier_index_t(0));
 
-    // With W_external = 1 and no settled payment, the window is [0, 1).
+    // The external window is fixed at [0, 1).
     EXPECT_EQ(ErrorOf(wallet.GenerateUnifiedAddress(account, {ReceiverType::PQ})),
               WalletUAGenerationError::PqNoNewReceiver);
     EXPECT_EQ(ErrorOf(wallet.GenerateUnifiedAddress(account, {ReceiverType::PQ}, diversifier_index_t(1))),
@@ -327,19 +327,21 @@ TEST(WalletPqAddress, NoNewReceiverBeforeSettlement)
     auto again = ExpectAddress(wallet.GenerateUnifiedAddress(account, {ReceiverType::PQ}, diversifier_index_t(0)));
     EXPECT_EQ(again.first, first.first);
 
-    // ZIP 333 "Window": the end moves past each settled payment.
-    EXPECT_EQ(PqWindowEnd({}, PQ_ISSUE_SETTLEMENT_DEPTH), 1);
-    EXPECT_EQ(PqWindowEnd({{0, 999}}, PQ_ISSUE_SETTLEMENT_DEPTH), 1);
-    EXPECT_EQ(PqWindowEnd({{0, 1000}}, PQ_ISSUE_SETTLEMENT_DEPTH), 2);
-    EXPECT_EQ(PqWindowEnd({{0, 1000}, {1, 1000}}, PQ_ISSUE_SETTLEMENT_DEPTH), 3);
-    EXPECT_EQ(PqWindowEnd({{0, 1000}, {2, 1000}}, PQ_ISSUE_SETTLEMENT_DEPTH), 2);
-    EXPECT_EQ(PqWindowEnd({{0, 100}}, PQ_WATCH_SETTLEMENT_DEPTH), 2);
-    EXPECT_EQ(PqWindowEnd({{0, 100}, {3, 100}}, PQ_WATCH_SETTLEMENT_DEPTH, 4), 8);
+}
+
+TEST(WalletPqAddress, EarlierDraftRecoveryStopsAtTheFirstGap)
+{
+    EXPECT_EQ(LegacyPqWindowEnd({}, PQ_WATCH_SETTLEMENT_DEPTH), 1);
+    EXPECT_EQ(LegacyPqWindowEnd({{0, 99}}, PQ_WATCH_SETTLEMENT_DEPTH), 1);
+    EXPECT_EQ(LegacyPqWindowEnd({{0, 100}}, PQ_WATCH_SETTLEMENT_DEPTH), 2);
+    EXPECT_EQ(LegacyPqWindowEnd({{0, 100}, {1, 100}}, PQ_WATCH_SETTLEMENT_DEPTH), 3);
+    EXPECT_EQ(LegacyPqWindowEnd({{0, 100}, {2, 100}}, PQ_WATCH_SETTLEMENT_DEPTH), 2);
+    EXPECT_EQ(LegacyPqWindowEnd({{0, 100}, {3, 100}}, PQ_WATCH_SETTLEMENT_DEPTH, 4), 8);
     // Boundary indices at 2^31 - 1 and UINT32_MAX must terminate and clamp to 2^31.
     constexpr uint32_t kMaxU32 = std::numeric_limits<uint32_t>::max();
-    EXPECT_EQ(PqWindowEnd({{(1u << 31) - 1, PQ_ISSUE_SETTLEMENT_DEPTH}}, PQ_ISSUE_SETTLEMENT_DEPTH, 1u << 31), 1u << 31);
-    EXPECT_EQ(PqWindowEnd({{kMaxU32 - 1, PQ_ISSUE_SETTLEMENT_DEPTH}, {kMaxU32, PQ_ISSUE_SETTLEMENT_DEPTH}},
-                          PQ_ISSUE_SETTLEMENT_DEPTH, kMaxU32), 1u << 31);
+    EXPECT_EQ(LegacyPqWindowEnd({{(1u << 31) - 1, PQ_WATCH_SETTLEMENT_DEPTH}}, PQ_WATCH_SETTLEMENT_DEPTH, 1u << 31), 1u << 31);
+    EXPECT_EQ(LegacyPqWindowEnd({{kMaxU32 - 1, PQ_WATCH_SETTLEMENT_DEPTH}, {kMaxU32, PQ_WATCH_SETTLEMENT_DEPTH}},
+                          PQ_WATCH_SETTLEMENT_DEPTH, kMaxU32), 1u << 31);
 }
 
 TEST(WalletPqAddress, PersistsBeforeShow)

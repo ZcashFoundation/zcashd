@@ -103,23 +103,33 @@ Wallet changes from NU8:
   key and returns a Revision 2 Unified Address that holds its PQ receiver, and
   optionally an Orchard receiver. The optional fourth argument `pq_key_mode`
   chooses `"regular"` (the default) or `"high-volume"` keys; an account's first
-  PQ address fixes the mode. The wallet issues a new PQ address only after a
-  payment to the previous one settles. `z_listunifiedreceivers` returns the PQ
+  PQ address fixes the mode. The wallet issues only external index 0. Request
+  that index explicitly to reuse the address. Previously issued higher indices
+  can still be displayed. `z_listunifiedreceivers` returns the PQ
   receiver as a PQ lookup string, and `listaddresses` and `z_listaccounts` list
   PQ addresses. `z_listaddresses` still lists no Unified Address.
-- **PQ balances.** The wallet detects payments to its PQ keys and watches the
-  ZIP 333 window of keys after the last settled payment. `z_getbalanceforaccount`
+- **PQ balances.** The wallet watches index 0 and all previously stored keys.
+  Settlement alone never requires another key or an unlock. `z_getbalanceforaccount`
   adds a `"pq"` pool, `z_gettotalbalance` adds `"pq"` once the wallet has
   derived a PQ key, `z_listunspent` lists PQ coins with `"pool": "pq"`, and
   `z_viewtransaction` and `gettransaction` (`"pqdetails"`) show PQ inputs and
   outputs. The legacy RPCs (`getbalance`, `listunspent`) and the
   `"transparent"`, `"private"` and `"total"` balances leave PQ coins out. A PQ
   coinbase coin is spendable at depth 100.
+- **Recovering older PQ addresses.** For a backup that might lack higher
+  indices issued by an earlier wallet, first restore each account and its
+  original PQ key mode, including index 0. Start with `-recoverlegacypq` on
+  an unpruned node. This implies `-rescan` and searches one key past each
+  consecutive payment with at least 100 confirmations. Unlock encrypted wallets
+  to finish discovery. Keep the option on if recovery is interrupted, then omit
+  it on subsequent starts. All derived keys remain watched. The seed alone
+  cannot tell you which indices were issued.
 - **PQ sends (ZIP 248, ZIP 273, ZIP 274).** `z_sendmany` pays PQ addresses and
   PQ lookup strings, and spends PQ coins from a PQ address; `z_mergetoaddress`
   merges the PQ coins of one account into one of its PQ addresses. Ironwood
   notes can pay PQ receivers, and a PQ coin that pays a Unified Address with PQ
-  and Orchard receivers pays the Orchard receiver in Ironwood. Change from a PQ
+  and Orchard receivers pays the Orchard receiver in Ironwood. PQ transparent change returns to the issued
+  index 0 of a spent account, even for historical inputs. Change from a PQ
   coinbase coin goes to the account's Ironwood address, and `z_shieldcoinbase`
   shields PQ coinbase into Ironwood. The wallet builds a v7 transaction only
   when a send has a PQ input or output. Every other send stays v5 or v6.

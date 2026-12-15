@@ -496,10 +496,7 @@ TEST(WalletPq, CoinbaseMaturity)
     EXPECT_EQ(wallet.GetLegacyBalance(ISMINE_SPENDABLE, 0), 0);
 }
 
-// case-203 (nu8-229, nu8-383; wd-5): the wallet watches the next key once a payment to
-// the last one has 100 confirmations, and credits a payment there, but it issues the next
-// key only at 1,000 confirmations.
-TEST(WalletPq, WatchesNextIndexAtDepth100)
+TEST(WalletPq, OnlyEarlierDraftRecoveryFollowsSettledReceipts)
 {
     RegtestNU8 regtest;
     ScopedFileWallet fileWallet;
@@ -542,8 +539,14 @@ TEST(WalletPq, WatchesNextIndexAtDepth100)
     EXPECT_FALSE(wallet.IsMine(paysNext));
     expectNoNewAddress();
 
-    // Depth 100: the wallet watches index 1 and credits a payment there.
     chain.Extend(1);
+    wallet.UpdatePqWatchWindow();
+    EXPECT_EQ(wallet.mapPqKeys.count(next), 0);
+    EXPECT_FALSE(wallet.nPqNextWatchHeight.has_value());
+    expectNoNewAddress();
+
+    // Earlier-draft recovery can discover key one but cannot issue it.
+    wallet.recoverLegacyPq = true;
     wallet.UpdatePqWatchWindow();
     ASSERT_EQ(wallet.mapPqKeys.count(next), 1);
     EXPECT_EQ(wallet.mapPqKeys.at(next).commitment, nextCommitment);
@@ -561,14 +564,16 @@ TEST(WalletPq, WatchesNextIndexAtDepth100)
     wallet.UpdatePqWatchWindow();
     EXPECT_EQ(wallet.mapPqKeys.count(PqKeyOrigin(seedFp, account, 2)), 0);
 
-    // Depth 999 of the first payment: still no new address. Depth 1,000: index 1 is issued.
-    chain.Extend(1000 - 100 - 2);
-    EXPECT_EQ(wallet.GetPqPaymentDepths(account).at(0), 999);
+    chain.Extend(899);
+    EXPECT_EQ(wallet.GetPqPaymentDepths(account).at(0), 1000);
     expectNoNewAddress();
-    chain.Extend(1);
-    auto second = IssuePq(wallet, account);
-    EXPECT_EQ(second.second, diversifier_index_t(1));
-    EXPECT_EQ(second.first.GetPqReceiver().value().commitment, nextCommitment);
+    auto request = wallet.GenerateUnifiedAddress(account, {ReceiverType::PQ}, diversifier_index_t(1));
+    EXPECT_EQ(std::get<WalletUAGenerationError>(request), WalletUAGenerationError::PqIndexNotIssuable);
+    wallet.recoverLegacyPq = false;
+    wallet.UpdatePqWatchWindow();
+    EXPECT_EQ(PqCoins(wallet, account).size(), 2);
+    EXPECT_EQ(wallet.mapPqKeys.count(PqKeyOrigin(seedFp, account, 2)), 0);
+    expectNoNewAddress();
 }
 
 // ZIP 333 "Window" while the wallet is locked: deriving needs the mnemonic seed, so the
@@ -605,6 +610,9 @@ TEST(WalletPq, LockedWalletDerivesAtUnlock)
     wallet.UpdatePqWatchWindow();
     PqKeyOrigin next(seedFp, account, 1);
     EXPECT_EQ(wallet.mapPqKeys.count(next), 0);
+    EXPECT_TRUE(wallet.mapPqPendingWatch.empty());
+    wallet.recoverLegacyPq = true;
+    wallet.UpdatePqWatchWindow();
     // The queue holds the window end and the height of the payment that moved the window.
     auto pending = wallet.mapPqPendingWatch.at(std::make_pair(seedFp, account));
     EXPECT_EQ(pending.first, 2);
@@ -651,7 +659,8 @@ TEST(WalletPq, NewKeyRefreshesCachedDebit)
     const auto& wtxFunding = wallet.mapWallet.at(funding.GetHash());
     EXPECT_EQ(wtxFunding.GetCredit(std::nullopt, ISMINE_SPENDABLE), 40000);
 
-    // A settled payment to index 0 moves the window to index 1.
+    // Replay a receipt under the earlier recovery rules.
+    wallet.recoverLegacyPq = true;
     auto payment = BuildV7({}, {{70000, first.first.GetPqReceiver().value().commitment}});
     const auto& paid = chain.Mine({payment});
     ASSERT_TRUE(Sync(wallet, payment, &paid));
@@ -782,22 +791,32 @@ TEST(WalletPq, SelectorPoliciesForPqUnifiedAddresses)
     ASSERT_TRUE(uaPaired0.GetOrchardReceiver().has_value());
     ASSERT_TRUE(uaPaired0.GetPqReceiver().has_value());
 
-    // Pay index 0 of both accounts and reach issue settlement depth (1,000) so index 1 can be issued.
+    // Recover two accounts that issued index one under the earlier draft.
     auto pay0 = BuildV7({}, {
         {50000, uaOnly0.GetPqReceiver().value().commitment},
         {60000, uaPaired0.GetPqReceiver().value().commitment},
     });
     const auto& block0 = chain.Mine({pay0});
     ASSERT_TRUE(Sync(wallet, pay0, &block0));
-    chain.Extend(PQ_ISSUE_SETTLEMENT_DEPTH - 1);
+    chain.Extend(PQ_WATCH_SETTLEMENT_DEPTH - 1);
+    wallet.recoverLegacyPq = true;
+    wallet.UpdatePqWatchWindow();
+    wallet.recoverLegacyPq = false;
 
-    // Issue index 1 in both accounts (for accountOnly, also show Orchard 1 first so uaOnly1 is PQ-only).
-    (void) wallet.GenerateUnifiedAddress(accountOnly, {ReceiverType::Orchard}, diversifier_index_t(1));
-    auto uaOnly1 = IssuePq(wallet, accountOnly, {ReceiverType::PQ, ReceiverType::Orchard}).first;
+    const auto fp = wallet.GetMnemonicHDChain().value().GetSeedFingerprint();
+    const PqKeyOrigin only(fp, accountOnly, 1);
+    const PqKeyOrigin paired(fp, accountPaired, 1);
+    ASSERT_TRUE(wallet.LoadPqIssued(only, PqIssuance(false)));
+    ASSERT_TRUE(wallet.LoadPqIssued(paired, PqIssuance(true)));
+    // Rebuild receiver-to-account mappings as wallet startup does.
+    ASSERT_TRUE(wallet.LoadCaches());
+    auto shown = wallet.GenerateUnifiedAddress(accountOnly, {ReceiverType::PQ}, diversifier_index_t(1));
+    ASSERT_TRUE(std::holds_alternative<AddressAndIndex>(shown));
+    auto uaOnly1 = std::get<AddressAndIndex>(shown).first;
     ASSERT_FALSE(uaOnly1.GetOrchardReceiver().has_value());
     ASSERT_TRUE(uaOnly1.GetPqReceiver().has_value());
 
-    auto uaPaired1 = IssuePq(wallet, accountPaired, {ReceiverType::PQ, ReceiverType::Orchard}).first;
+    auto uaPaired1 = wallet.GetIssuedPqAddress(paired).value();
     ASSERT_TRUE(uaPaired1.GetOrchardReceiver().has_value());
     ASSERT_TRUE(uaPaired1.GetPqReceiver().has_value());
 
@@ -921,6 +940,7 @@ TEST(WalletPq, WatchWindowEdgeCases)
     FakeChain chain;
 
     auto seedFp = wallet.GetMnemonicHDChain().value().GetSeedFingerprint();
+    wallet.recoverLegacyPq = true;
     // Account 0: simulate a missing index 0 (e.g. salvaged pqaccount without pqkey 0).
     auto accountMissing0 = wallet.GenerateNewUnifiedSpendingKey().second;
     wallet.mapPqAccounts[std::make_pair(seedFp, accountMissing0)] = PqAccount(PqKeyMode::Regular);
@@ -1053,6 +1073,39 @@ std::vector<UniValue> PqEntries(const UniValue& entries)
 }
 
 } // namespace
+
+TEST(WalletPqRpc, HistoricalSpendMarksOnlyItsOwnAccountChange)
+{
+    RegtestNU8 regtest;
+    ScopedFileWallet fileWallet;
+    CWallet& wallet = *fileWallet.wallet;
+    LOCK2(cs_main, wallet.cs_wallet);
+    FakeChain chain;
+    ScopedRpcWallet rpcWallet(wallet);
+
+    auto account = wallet.GenerateNewUnifiedSpendingKey().second;
+    auto other = wallet.GenerateNewUnifiedSpendingKey().second;
+    auto zero = IssuePq(wallet, account).first.GetPqReceiver().value().commitment;
+    auto recipient = IssuePq(wallet, other).first.GetPqReceiver().value().commitment;
+    auto seed = wallet.GetMnemonicSeed().value();
+    PqKeyOrigin old(wallet.GetMnemonicHDChain().value().GetSeedFingerprint(), account, 1);
+    auto key = PqDeriveKey(Params().NetworkIDString(), seed, old, PqKeyMode::Regular);
+    ASSERT_TRUE(std::holds_alternative<PqDerivedKey>(key));
+    auto added = wallet.AddPqKey(std::get<PqDerivedKey>(key));
+    ASSERT_TRUE(std::holds_alternative<PqKeyRecord>(added));
+    auto funding = BuildV7({}, {{70000, std::get<PqKeyRecord>(added).commitment}});
+    const auto& paid = chain.Mine({funding});
+    ASSERT_TRUE(Sync(wallet, funding, &paid));
+    auto spend = BuildV7({{COutPoint(funding.GetHash(), 0), 70000}}, {{40000, recipient}, {20000, zero}});
+    const auto& spent = chain.Mine({spend});
+    ASSERT_TRUE(Sync(wallet, spend, &spent));
+
+    auto coins = PqEntries(z_listunspent(RpcParams({}), false));
+    ASSERT_EQ(coins.size(), 2);
+    for (const auto& coin : coins) {
+        EXPECT_EQ(coin["change"].get_bool(), coin["account"].get_int() == static_cast<int>(account));
+    }
+}
 
 // case-210 (nu8-367): the balance RPCs put PQ coins under "pq" only. "transparent",
 // "private", "total" and getbalance keep counting legacy coins, and a wallet without PQ

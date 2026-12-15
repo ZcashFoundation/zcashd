@@ -948,6 +948,10 @@ void InitParameterInteraction()
             LogPrintf("%s: parameter interaction: -zapwallettxes=<mode> -> setting -rescan=1\n", __func__);
     }
 
+    if (GetBoolArg("-recoverlegacypq", false)) {
+        SoftSetBoolArg("-rescan", true);
+    }
+
     // disable walletbroadcast and whitelistrelay in blocksonly mode
     if (GetBoolArg("-blocksonly", DEFAULT_BLOCKSONLY)) {
         if (SoftSetBoolArg("-whitelistrelay", false))
@@ -1163,6 +1167,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     std::string sidecarPeerLockError;
     if (!ValidateZcashdSidecarPeerLock(&sidecarPeerLockError)) {
         return InitError(sidecarPeerLockError);
+    }
+
+    if (GetBoolArg("-recoverlegacypq", false) && !GetBoolArg("-rescan", false)) {
+        return InitError(_("-recoverlegacypq requires -rescan."));
     }
 
     // if using block pruning, then disable txindex

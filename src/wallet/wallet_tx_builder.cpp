@@ -533,10 +533,8 @@ WalletTxBuilder::GetChangeAddress(
     // Determine the account we're sending from.
     auto sendFromAccount = wallet.FindAccountForSelector(selector).value_or(ZCASH_LEGACY_ACCOUNT);
 
-    // With a PQ input, change goes to the receiver of the spent key with the lowest index
-    // (wallet-libraries `spent_key_change`), so the wallet issues no new PQ index and uses
-    // no internal key for change (initial restrictions; wi-27). PQ change reveals its
-    // address and amount, as transparent change does.
+    // Return PQ change to the issued external index zero of a spent account,
+    // including when every selected coin came from a historical higher index.
     if (spendable.HasPqInputs()) {
         auto lowest = std::min_element(
                 spendable.pqCoins.begin(), spendable.pqCoins.end(),
@@ -555,7 +553,14 @@ WalletTxBuilder::GetChangeAddress(
         if (!strategy.AllowRevealedRecipients()) {
             return tl::make_unexpected(AddressResolutionError::TransparentChangeNotAllowed);
         }
-        return RecipientAddress(PqTransparentReceiver(lowest->scheme, lowest->commitment));
+        const auto& origin = lowest->origin;
+        LOCK(wallet.cs_wallet);
+        auto address = wallet.GetIssuedPqAddress(PqKeyOrigin(origin.seedFp, origin.account, 0));
+        auto receiver = address.has_value() ? address->GetPqReceiver() : std::nullopt;
+        if (!receiver.has_value()) {
+            return tl::make_unexpected(AddressResolutionError::CouldNotResolveReceiver);
+        }
+        return RecipientAddress(receiver.value());
     }
 
     // ZIP 219: from NU8, change goes to Sapling only when every input is a Sapling note.
@@ -1154,10 +1159,10 @@ WalletTxBuilder::IterateLimit(
                 // fresh) and once we generate it, hold onto it. But we still don’t have a guarantee
                 // that we won’t end up discarding it.
                 //
-                // With PQ inputs, `GetChangeAddress` is deterministic (the lowest spent PQ origin,
+                // With PQ inputs, `GetChangeAddress` is deterministic (index zero of a spent account,
                 // or the account's internal Ironwood address when a PQ coinbase coin is selected)
                 // and allocates no fresh key, so always re-resolve it in case a later fee iteration
-                // transitions from notes to PQ or pulls in a PQ coinbase coin or a lower-index PQ coin.
+                // transitions from notes to PQ or pulls in a PQ coinbase coin or changes the spent account.
                 if (changeAmount > 0 && (!changeAddr.has_value() || spendableMut.HasPqInputs())) {
                     auto maybeChangeAddr = GetChangeAddress(
                             wallet,
