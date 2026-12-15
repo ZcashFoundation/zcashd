@@ -499,16 +499,16 @@ P2P sidecar hard-lock
 ---------------------
 
 This compatibility build is intended to run as a wallet/RPC sidecar behind
-Zakura. It now refuses to start unless exactly one `-connect=<zakura-address>`
+Zebra. It now refuses to start unless exactly one `-connect=<zebra-address>`
 peer is configured, never opens a P2P listener, and rejects `-addnode`,
 `-seednode`, `-bind`, and `-whitebind`. The `addnode` RPC is not registered and
 returns `Method not found`.
 
 This makes the sidecar's P2P isolation a binary guarantee. Zcashd can only dial
-the single Zakura peer supplied at startup, and no public peer can connect
+the single Zebra peer supplied at startup, and no public peer can connect
 inbound to zcashd.
 
-After publishing this sidecar release, update Zakura's pinned compatibility
+After publishing this sidecar release, update Zebra's pinned compatibility
 manifest and installer checksums to this build.
 
 Configured Testnet options (testing only)

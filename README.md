@@ -5,26 +5,25 @@ Zcash v1.0.0-compat
 This repository hosts a `zcashd` wallet compatibility shim for legacy users of
 the `zcashd` wallet software for transparent and Sapling transactions, and for shielding mining rewards into Ironwood and paying transparent recipients. `zcashd`
 used to be the main consensus node of Zcash, but is now deprecated in favor of
-[Zakura](https://github.com/zakura-core/zakura/) and
 [Zebra](https://github.com/ZcashFoundation/zebra).
 
 To run this, you must also configure a
-[Zakura](https://github.com/zakura-core/zakura/) node for the true live
+[Zebra](https://github.com/ZcashFoundation/zebra) node for the true live
 consensus rules. All block data received by the `zcashd` wallet is checked
-twice, once with mainnet Zakura and once with `zcashd`.
+twice, once with Zebra and once with `zcashd`.
 
 To support the Zcashd wallet, it downloads and stores the entire history of Zcash
 transactions. Depending on the speed of your computer and network
 connection, the synchronization process could take several days. This
 implementation performs blockchain consensus validation, but does not expose
 APIs for mining. Mining users should use
-[Zakura](https://github.com/zakura-core/zakura/).
+[Zebra](https://github.com/ZcashFoundation/zebra).
 
 Get started quickly with our installer:
-`curl -fsSL https://raw.githubusercontent.com/zakura-core/zakura/main/scripts/install-zakura.sh | bash`
+`curl -fsSL https://raw.githubusercontent.com/ZcashFoundation/zebra/main/scripts/install-zebra.sh | bash`
 
 Or see the full docs here:
-https://github.com/zakura-core/zakura/blob/main/book/src/user/zcashd-compat.md
+https://github.com/ZcashFoundation/zebra/blob/main/book/src/user/zcashd-compat.md
 
 > ## Compatibility support policy
 >
@@ -35,10 +34,10 @@ https://github.com/zakura-core/zakura/blob/main/book/src/user/zcashd-compat.md
 > [Zakura](https://github.com/zakura-core/zakura) and monitor its
 > [CHANGELOG](https://github.com/zakura-core/zakura/blob/main/CHANGELOG.md).
 
-> ## Zakura sidecar build
+> ## Zebra sidecar build
 >
-> This Valargroup compatibility branch is a P2P sidecar build for Zakura. The
-> binary hard-locks P2P networking to exactly one `-connect=<zakura-address>`
+> This compatibility branch is a P2P sidecar build for Zebra. The
+> binary hard-locks P2P networking to exactly one `-connect=<zebra-address>`
 > peer, refuses listener/additional-peer options, and does not register the
 > `addnode` RPC.
 
